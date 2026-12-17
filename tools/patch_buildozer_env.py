@@ -54,6 +54,7 @@ def patch_p4a_recipes() -> None:
                 "checkout",
                 "--",
                 "pythonforandroid/recipes/pygame/__init__.py",
+                "pythonforandroid/recipes/cffi/__init__.py",
                 "pythonforandroid/recipes/pymunk/__init__.py",
             ],
             check=False,
@@ -104,11 +105,13 @@ def _cosmic_pg_build(self, arch):
     import os, subprocess
     hp = self.get_recipe('hostpython3', self.ctx).python_exe
     if os.path.exists(hp):
-        subprocess.check_call([hp, '-m', 'pip', 'install', '-q', '--upgrade', 'cython>=3.1', 'setuptools', 'cffi', 'pycparser'])
+        subprocess.check_call([hp, '-m', 'pip', 'install', '-q', '--upgrade', 'cython>=3.1', 'setuptools', 'wheel', 'cffi', 'pycparser'])
     _orig_pg_build(self, arch)
 
 def _cosmic_pg_env(self, arch, *args, **kwargs):
     env = _orig_pg_env(self, arch, *args, **kwargs)
+    # pip maps --no-build-isolation (store_false) to PIP_NO_BUILD_ISOLATION=0 -> disables isolated venv
+    env['PIP_NO_BUILD_ISOLATION'] = '0'
     env['CFLAGS'] = env.get('CFLAGS', '') + ' -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration'
     return env
 
@@ -119,7 +122,23 @@ _pg_cls.get_recipe_env = _cosmic_pg_env
     pg_init.write_text(pg_src + "\n" + pg_hook, encoding="utf-8")
     print("[OK] Patched p4a pygame recipe -> 2.6.1 (V2)")
 
-    # 2. pymunk 6.0.0 -> 6.11.1 + Clang 19 safety flags
+    # 2. cffi: avoid PEP 517 isolated venv picking up Android CC
+    cffi_init = recipes / "cffi" / "__init__.py"
+    if cffi_init.exists():
+        cffi_src = cffi_init.read_text(encoding="utf-8")
+        cffi_hook = """
+_cffi_cls = type(recipe)
+_orig_cffi_env = _cffi_cls.get_recipe_env
+def _cosmic_cffi_env(self, arch, *args, **kwargs):
+    env = _orig_cffi_env(self, arch, *args, **kwargs)
+    env['PIP_NO_BUILD_ISOLATION'] = '0'
+    return env
+_cffi_cls.get_recipe_env = _cosmic_cffi_env
+"""
+        cffi_init.write_text(cffi_src + "\n" + cffi_hook, encoding="utf-8")
+        print("[OK] Patched p4a cffi recipe (PIP_NO_BUILD_ISOLATION=0)")
+
+    # 3. pymunk 6.0.0 -> 6.11.1 + Clang 19 safety flags
     pm_init = recipes / "pymunk" / "__init__.py"
     pm_src = pm_init.read_text(encoding="utf-8")
     pm_src = re.sub(r"version\s*=\s*['\"][0-9.]+['\"]", "version = '6.11.1'  # COSMIC_PM611_V2", pm_src, count=1)
@@ -134,6 +153,8 @@ _pm_cls = type(recipe)
 _orig_pm_env = _pm_cls.get_recipe_env
 def _cosmic_pm_env(self, arch, *args, **kwargs):
     env = _orig_pm_env(self, arch, *args, **kwargs)
+    # Reuse hostpython3's installed cffi/pycparser/setuptools/wheel instead of isolated venv with Android CC
+    env['PIP_NO_BUILD_ISOLATION'] = '0'
     env['CFLAGS'] = env.get('CFLAGS', '') + ' -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration'
     return env
 _pm_cls.get_recipe_env = _cosmic_pm_env
