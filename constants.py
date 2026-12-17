@@ -643,9 +643,56 @@ def build_random_squad_for_budget(
     return out
 
 
-_FONT_CACHE: dict[tuple[int, bool], pygame.font.Font] = {}
+class _CachedFont:
+    """Thin wrapper around pygame.font.Font that caches .render() outputs in display-native pixel format."""
+
+    __slots__ = ("_font", "_cache", "_limit")
+
+    def __init__(self, font: pygame.font.Font, limit: int = 160) -> None:
+        self._font = font
+        self._cache: dict[tuple, pygame.Surface] = {}
+        self._limit = limit
+
+    def render(
+        self,
+        text: str,
+        antialias: bool,
+        color,
+        background=None,
+    ) -> pygame.Surface:
+        c_key = tuple(color) if not isinstance(color, tuple) else color
+        bg_key = tuple(background) if (background is not None and not isinstance(background, tuple)) else background
+        key = (text, bool(antialias), c_key, bg_key)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        if len(self._cache) >= self._limit:
+            for old_k in list(self._cache.keys())[: max(1, self._limit // 4)]:
+                self._cache.pop(old_k, None)
+        surf = self._font.render(text, antialias, color, background) if background is not None else self._font.render(text, antialias, color)
+        surf = fast_convert_alpha(surf)
+        self._cache[key] = surf
+        return surf
+
+    def __getattr__(self, name: str):
+        return getattr(self._font, name)
+
+
+_FONT_CACHE: dict[tuple[int, bool], _CachedFont] = {}
 _OUTLINED_TEXT_CACHE: dict[tuple[str, int, tuple[int, int, int], tuple[int, int, int], int], pygame.Surface] = {}
-_OUTLINED_TEXT_CACHE_MAX = 720
+_OUTLINED_TEXT_CACHE_MAX = 800
+
+_ANDROID_BOLD_FONTS = (
+    "/system/fonts/Roboto-Bold.ttf",
+    "/system/fonts/RobotoCondensed-Bold.ttf",
+    "/system/fonts/DroidSans-Bold.ttf",
+    "/system/fonts/NotoSans-Bold.ttf",
+)
+_ANDROID_REG_FONTS = (
+    "/system/fonts/Roboto-Regular.ttf",
+    "/system/fonts/DroidSans.ttf",
+    "/system/fonts/NotoSans-Regular.ttf",
+)
 
 
 def fast_convert(surf: pygame.Surface) -> pygame.Surface:
@@ -668,21 +715,36 @@ def fast_convert_alpha(surf: pygame.Surface) -> pygame.Surface:
     return surf
 
 
-def get_font(size: int, bold: bool = False) -> pygame.font.Font:
-    """Return a cached crisp system font."""
+def get_font(size: int, bold: bool = False) -> _CachedFont:
+    """Return a cached crisp HD font (uses native Roboto TTF on Android for crystal-clear mobile text!)."""
     key = (size, bold)
-    if key not in _FONT_CACHE:
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    raw_font: pygame.font.Font | None = None
+    if IS_ANDROID:
+        paths = _ANDROID_BOLD_FONTS if bold else _ANDROID_REG_FONTS
+        for fpath in paths:
+            if os.path.exists(fpath):
+                try:
+                    raw_font = pygame.font.Font(fpath, size)
+                    break
+                except Exception:
+                    continue
+    if raw_font is None:
         for name in ("segoeui", "arial", "helvetica", "dejavusans", None):
             try:
-                font = pygame.font.SysFont(name, size, bold=bold)
-                if font is not None:
-                    _FONT_CACHE[key] = font
+                f = pygame.font.SysFont(name, size, bold=bold)
+                if f is not None:
+                    raw_font = f
                     break
             except Exception:
                 continue
-        if key not in _FONT_CACHE:
-            _FONT_CACHE[key] = pygame.font.Font(None, size)
-    return _FONT_CACHE[key]
+    if raw_font is None:
+        raw_font = pygame.font.Font(None, size)
+    wrapped = _CachedFont(raw_font)
+    _FONT_CACHE[key] = wrapped
+    return wrapped
 
 
 def render_outlined_text(

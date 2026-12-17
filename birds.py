@@ -34,6 +34,20 @@ if TYPE_CHECKING:
     from game import Game
 
 
+_TRANS_FS_POOL: dict[int, pygame.Surface] = {}
+
+
+def _get_trans_fs(slot: int) -> pygame.Surface:
+    """Reusable display-native 1280x720 SRCALPHA overlay for god-tier anime transformations."""
+    s = _TRANS_FS_POOL.get(slot)
+    if s is None:
+        s = fast_convert_alpha(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA))
+        _TRANS_FS_POOL[slot] = s
+    s.set_alpha(255)
+    s.fill((0, 0, 0, 0))
+    return s
+
+
 def _shade(color: tuple[int, int, int], delta: int) -> tuple[int, int, int]:
     return (
         max(0, min(255, color[0] + delta)),
@@ -813,12 +827,12 @@ def draw_bird_artwork(
     cache_key: tuple | None = None
     img: pygame.Surface | None = None
     if can_cache:
-        if anim_t == 0.0 or target_r <= 14.5:
-            # Small UI preview icons (<=14.5px) stay 100% cache-hot without evicting large hero sprites
+        if anim_t == 0.0 or target_r <= 18.0:
+            # UI preview & queue icons (<=18px) stay 100% cache-hot without evicting large hero sprites
             at_bucket = 0
         else:
-            hz = 6.0 if IS_ANDROID else 8.0
-            at_bucket = int(anim_t * hz) % 24
+            hz = 4.0 if IS_ANDROID else 6.0
+            at_bucket = int(anim_t * hz) % 8
         cache_key = (
             bird_key,
             int(round(target_r * 2.0)),
@@ -842,7 +856,15 @@ def draw_bird_artwork(
             anim_t = (at_bucket / (6.0 if IS_ANDROID else 8.0)) if at_bucket > 0 else 0.0
 
     if img is None:
-        img = _render_bird_base_surface(bird_key, r, scale_down, st, war_cry, blink, dizzy, squint, wing_flap, anim_t)
+        # 1.5x supersampled HD anti-aliasing for crisp vector edges on mobile & PC (cached -> 0 FPS cost!)
+        use_hd = (target_r >= 16.0 and can_cache and bird_key not in ("yami", "yuno", "asta", "noelle"))
+        if use_hd:
+            r_hi = int(round(r * 1.5))
+            raw_hi = _render_bird_base_surface(bird_key, r_hi, 1.0, st, war_cry, blink, dizzy, squint, wing_flap, anim_t)
+            tgt_sz = max(16, int(round(raw_hi.get_width() / 1.5)))
+            img = pygame.transform.smoothscale(raw_hi, (tgt_sz, tgt_sz))
+        else:
+            img = _render_bird_base_surface(bird_key, r, scale_down, st, war_cry, blink, dizzy, squint, wing_flap, anim_t)
         img = fast_convert_alpha(img)
         if cache_key is not None:
             if len(_BIRD_ART_CACHE) >= _BIRD_ART_CACHE_MAX:
@@ -4620,7 +4642,7 @@ class YamiBird(Bird):
         c_gld = (255, 234, 142)
         c_wht = (255, 253, 245)
 
-        bg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bg = _get_trans_fs(0)
         # Deep High-Contrast Black Clover Manga/Anime Pitch-Dark Eclipse Night Sky (ZERO muddy beige!)
         bg.fill((4, 2, 12, max(0, min(255, int(238 * env)))))
         # Subtle Royal-Violet Dark Magic Nebula swirling behind the left horizon
@@ -4721,7 +4743,7 @@ class YamiBird(Bird):
         c_vio = (196, 82, 255)
         c_gld = (255, 224, 96)
         c_wht = (255, 252, 236)
-        fg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        fg = _get_trans_fs(1)
 
         # 1. Crisp Brief Sakuga Polarity-Inversion Flash (0.18->0.34 ONLY — keeps main transformation pitch-dark & razor sharp!)
         if 0.18 <= prog <= 0.34:
@@ -5181,7 +5203,7 @@ class YunoBird(Bird):
         c_mid = (112, 255, 188)
         c_gold = (255, 224, 96)
 
-        bg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bg = _get_trans_fs(0)
         bg.fill((*c_sky, max(0, min(255, int(146 * env)))))
 
         # 1. Sweeping Emerald-Gold Celestial Zephyr God-Rays pouring from the heavens!
@@ -5259,7 +5281,7 @@ class YunoBird(Bird):
         c_out = (26, 204, 126)
         c_mid = (118, 255, 192)
         c_gold = (255, 224, 96)
-        fg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        fg = _get_trans_fs(1)
 
         # 1. Blinding Emerald-Gold Spirit Assimilation Climax Flash right when Sylph fuses into Yuno!
         if 0.20 <= prog <= 0.42:
@@ -5679,7 +5701,7 @@ class AstaBird(Bird):
         c_blk = (10, 4, 12)
         c_hot = (255, 214, 220)
 
-        bg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bg = _get_trans_fs(0)
         bg.fill((14, 2, 8, max(0, min(255, int(186 * env)))))
 
         # 1. Blood-Crimson Anti-Magic Eclipse: black sun ringed by a burning red corona high above!
@@ -5776,7 +5798,7 @@ class AstaBird(Bird):
 
         c_red = (246, 30, 54)
         c_hot = (255, 214, 220)
-        fg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        fg = _get_trans_fs(1)
 
         # 1. Inverted Anti-Magic Climax Flash (black then crimson) right when Liebe fuses with Asta!
         if 0.20 <= prog <= 0.44:
@@ -6228,7 +6250,7 @@ class NoelleBird(Bird):
         sy = max(80.0, min(SCREEN_HEIGHT - 80.0, py))
         c_sky, c_out, c_mid, c_core = self._transform_palette()
 
-        bg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bg = _get_trans_fs(0)
         bg.fill((*c_sky, max(0, min(255, int((168 if self.noelle_form == "leviathan" else 136) * env)))))
 
         # 1. Sweeping Celestial / Underwater Caustic God-Rays pouring down from the heavens!
@@ -6311,7 +6333,7 @@ class NoelleBird(Bird):
             return
 
         c_sky, c_out, c_mid, c_core = self._transform_palette()
-        fg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        fg = _get_trans_fs(1)
 
         # 1. Blinding Prismatic Metamorphosis Climax Flash right when armor/spirit locks in (prog ~ 0.28)!
         if 0.20 <= prog <= 0.42:

@@ -278,14 +278,23 @@ class Slingshot:
 
     def draw_back(self, surface: pygame.Surface, cam_x: float) -> None:
         """Draw ghost trail, queued birds, slingshot base/back fork, and back rubber band."""
-        # Previous shot faint ghost trail so player can refine aim
+        # Previous shot faint ghost trail so player can refine aim (cached dot sprite!)
         if self.last_trail:
+            dot = getattr(self, "_trail_dot_surf", None)
+            if dot is None:
+                dot = pygame.Surface((8, 8), pygame.SRCALPHA)
+                pygame.draw.circle(dot, (255, 255, 255, 78), (4, 4), 3)
+                if pygame.display.get_surface() is not None:
+                    try:
+                        dot = dot.convert_alpha()
+                    except pygame.error:
+                        pass
+                self._trail_dot_surf = dot
+            sw = surface.get_width()
             for idx, (tx, ty) in enumerate(self.last_trail):
                 if idx % 2 == 0:
                     sx = int(tx - cam_x)
-                    if -20 <= sx <= surface.get_width() + 20:
-                        dot = pygame.Surface((8, 8), pygame.SRCALPHA)
-                        pygame.draw.circle(dot, (255, 255, 255, 78), (4, 4), 3)
+                    if -20 <= sx <= sw + 20:
                         surface.blit(dot, (sx - 4, int(ty) - 4))
 
         # Queued birds waiting on the grass with subtle periodic hop & crisp character Name tags

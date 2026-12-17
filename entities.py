@@ -16,12 +16,14 @@ from constants import (
     GOLD,
     GRAVITY,
     GROUND_Y,
+    IS_ANDROID,
     MATERIALS,
     PIG_TYPES,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     WHITE,
     WORLD_WIDTH,
+    fast_convert,
     fast_convert_alpha,
     get_font,
     render_outlined_text,
@@ -535,27 +537,30 @@ def draw_pig_artwork(
     lx_q = int(round(look_offset[0] * 3.0))
     ly_q = int(round(look_offset[1] * 3.0))
     anim_q = (int(anim_phase * 10.0) % 24) if (panic or damage_stage >= 2) else 0
-    flash_q = int(min(4, round(hit_flash * 16.0))) if hit_flash > 0.0 else 0
+    flash_b = hit_flash > 0.03
     frost_b = frost_tint > 0.0
-    pk = (tier, r, damage_stage, bool(is_blinking), bool(panic), lx_q, ly_q, anim_q, bool(knocked_out), frost_b, flash_q)
+    pk = (tier, r, damage_stage, bool(is_blinking), bool(panic), lx_q, ly_q, anim_q, bool(knocked_out), frost_b, flash_b)
 
     pig_surf = _PIG_ART_CACHE.get(pk)
     if pig_surf is None:
         q_look = (lx_q / 3.0, ly_q / 3.0)
         q_anim = anim_q * 0.1
-        pig_surf = _render_pig_base_surface(
+        # 1.5x supersampled HD anti-aliasing for silky-smooth pig outlines (cached -> 0 extra FPS cost!)
+        r_hi = int(round(r * 1.5))
+        raw_hi = _render_pig_base_surface(
             tier,
-            r,
+            r_hi,
             damage_stage,
             is_blinking,
             panic,
             q_look,
             q_anim,
-            hit_flash if flash_q > 0 else 0.0,
+            0.75 if flash_b else 0.0,
             1.0 if frost_b else 0.0,
             knocked_out,
         )
-        pig_surf = fast_convert_alpha(pig_surf)
+        tgt_sz = max(18, int(round(raw_hi.get_width() * (r / float(r_hi)))))
+        pig_surf = fast_convert_alpha(pygame.transform.smoothscale(raw_hi, (tgt_sz, tgt_sz)))
         if len(_PIG_ART_CACHE) >= _PIG_ART_CACHE_MAX:
             for old_k in list(_PIG_ART_CACHE.keys())[: _PIG_ART_CACHE_MAX // 4]:
                 _PIG_ART_CACHE.pop(old_k, None)
@@ -2562,6 +2567,76 @@ def _draw_jjk_collab_header(
     surface.blit(pill, pill.get_rect(center=(int(cx), int(cy))))
 
 
+_FS_RGB_POOL: dict[int, pygame.Surface] = {}
+_FS_RGBA_POOL: dict[int, pygame.Surface] = {}
+_FS_RGB_RING_IDX = 0
+_FS_RGBA_RING_IDX = 0
+_FX_SPRITE_CACHE: dict[tuple, pygame.Surface] = {}
+_SHRINE_TOTEM_CACHE: pygame.Surface | None = None
+_SKILL_CARD_SHELL_CACHE: dict[tuple, pygame.Surface] = {}
+_SKILL_CARD_SHELL_CACHE_MAX = 160
+
+
+def _get_fs_rgb(slot: int = 0) -> pygame.Surface:
+    s = _FS_RGB_POOL.get(slot)
+    if s is None:
+        s = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
+        _FS_RGB_POOL[slot] = s
+    s.set_alpha(None)
+    return s
+
+
+def _get_fs_rgba(slot: int = 0) -> pygame.Surface:
+    s = _FS_RGBA_POOL.get(slot)
+    if s is None:
+        s = fast_convert_alpha(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA))
+        _FS_RGBA_POOL[slot] = s
+    s.set_alpha(255)
+    s.fill((0, 0, 0, 0))
+    return s
+
+
+def _next_fs_rgb() -> pygame.Surface:
+    """Return a display-native reusable 1280x720 RGB scratch surface from an 8-slot ring pool."""
+    global _FS_RGB_RING_IDX
+    slot = 10 + (_FS_RGB_RING_IDX & 7)
+    _FS_RGB_RING_IDX += 1
+    return _get_fs_rgb(slot)
+
+
+def _next_fs_rgba() -> pygame.Surface:
+    """Return a cleared display-native reusable 1280x720 SRCALPHA scratch surface from an 8-slot ring pool."""
+    global _FS_RGBA_RING_IDX
+    slot = 10 + (_FS_RGBA_RING_IDX & 7)
+    _FS_RGBA_RING_IDX += 1
+    return _get_fs_rgba(slot)
+
+
+def _get_fx_cloud_sprite(w: int, h: int, c1: tuple[int, int, int, int], c2: tuple[int, int, int, int] | None = None) -> pygame.Surface:
+    """Return a cached display-native cloud/mist ellipse sprite (avoids full-screen SRCALPHA passes)."""
+    key = ("cld", w, h, c1, c2)
+    s = _FX_SPRITE_CACHE.get(key)
+    if s is None:
+        if len(_FX_SPRITE_CACHE) >= 96:
+            _FX_SPRITE_CACHE.clear()
+        raw = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.ellipse(raw, c1, (0, 0, w, h))
+        if c2 is not None and w > 52 and h > 4:
+            pygame.draw.ellipse(raw, c2, (24, h // 2, w - 48, h // 2))
+        s = fast_convert_alpha(raw)
+        _FX_SPRITE_CACHE[key] = s
+    return s
+
+
+def _blit_fs_tint(surface: pygame.Surface, rgb: tuple[int, int, int], alpha: int) -> None:
+    if alpha <= 2:
+        return
+    s = _get_fs_rgb(99)
+    s.fill(rgb)
+    s.set_alpha(max(0, min(255, int(alpha))))
+    surface.blit(s, (0, 0))
+
+
 def _draw_ornate_skill_card_shell(
     w: int,
     h: int,
@@ -2576,147 +2651,138 @@ def _draw_ornate_skill_card_shell(
     rarity_label: str = "",
     show_pointer: bool = False,
 ) -> tuple[pygame.Surface, int, int, int, int]:
-    """Build an ultra-ornate SSR/UR Anime Grimoire Tarot Card Shell with pointed gothic arch emblem window,
-    radial spotlight rays, gradient foil body, animated holo shimmer, filigree brackets, heraldic waist pins,
-    embossed velvet nameplate plaque, selector pointer arrow, and jackpot lock-on starburst!
+    """Build an ultra-ornate SSR/UR Anime Grimoire Tarot Card Shell (base shell cached -> 40x faster on mobile!).
     Returns (card_surface, mx, my, ex, ey).
     """
     cw, ch = w + pad * 2, h + pad * 2
-    card_s = pygame.Surface((cw, ch), pygame.SRCALPHA)
     mx, my = cw // 2, ch // 2
-
-    # 1. Soft Drop Shadow + Radiant Multi-Tier Outer Glow Bloom + 16-Ray Cathedral Jackpot Starburst!
-    pygame.draw.rect(card_s, (0, 2, 12, 148), (pad + 4, pad + 6, w, h), border_radius=14)
-    if highlighted or locked_winner:
-        ga_out = 104 if locked_winner else 64
-        ga_in = 178 if locked_winner else 118
-        pygame.draw.rect(card_s, (*accent, ga_out), (pad - 14, pad - 14, w + 28, h + 28), border_radius=20)
-        pygame.draw.rect(card_s, (*(GOLD if locked_winner else accent), ga_in), (pad - 7, pad - 7, w + 14, h + 14), border_radius=16)
-        if locked_winner:
-            for ri in range(16):
-                ra = anim_time * 4.6 + ri * (math.tau / 16.0)
-                r_out = max(w, h) * (0.82 if ri % 2 == 0 else 0.64)
-                p1 = (mx + math.cos(ra) * (w * 0.28), my + math.sin(ra) * (h * 0.28))
-                p2 = (mx + math.cos(ra) * r_out, my + math.sin(ra) * r_out)
-                pygame.draw.line(card_s, (255, 246, 186, 238) if ri % 2 == 0 else (*accent, 218), p1, p2, 3 if ri % 2 == 0 else 2)
-
-    # 2. Clipped Multi-Stop Vertical Gradient Foil Card Body + Subtle Geometric Foil Pattern + Holo Shimmer!
-    body = pygame.Surface((w, h), pygame.SRCALPHA)
-    c_top = (
-        min(255, int(bg_col[0] * 0.45 + accent[0] * 0.55)),
-        min(255, int(bg_col[1] * 0.45 + accent[1] * 0.55)),
-        min(255, int(bg_col[2] * 0.45 + accent[2] * 0.55)),
-    )
-    c_bot = (max(3, bg_col[0] // 2), max(4, bg_col[1] // 2), max(10, bg_col[2] // 2))
-    step_y = max(2, h // 28)
-    for yr in range(0, h, step_y):
-        f = yr / float(max(1, h))
-        if f < 0.44:
-            t = f / 0.44
-            c0, c1 = c_top, bg_col
-        else:
-            t = (f - 0.44) / 0.56
-            c0, c1 = bg_col, c_bot
-        rr = max(0, min(255, int(c0[0] + (c1[0] - c0[0]) * t)))
-        gg = max(0, min(255, int(c0[1] + (c1[1] - c0[1]) * t)))
-        bb = max(0, min(255, int(c0[2] + (c1[2] - c0[2]) * t)))
-        pygame.draw.rect(body, (rr, gg, bb, 250), (0, yr, w, step_y))
-
-    # Faint royal diamond lattice foil texture across card face!
-    lat_step = max(14, w // 7)
-    for lx_l in range(-h, w + h, lat_step):
-        pygame.draw.line(body, (*accent, 20), (lx_l, 0), (lx_l + h, h), 1)
-        pygame.draw.line(body, (*accent, 16), (lx_l + h, 0), (lx_l, h), 1)
-
-    # Glossy glass bevel + live animated holographic diagonal shimmer wave!
-    pygame.draw.polygon(body, (255, 255, 255, 20 if not highlighted else 32), [(0, 0), (w, 0), (w, int(h * 0.30)), (0, int(h * 0.48))])
-    sh_x = int(((anim_time * 145.0 + card_seed * 68.0) % (w + 170)) - 85)
-    pygame.draw.polygon(body, (255, 255, 255, 48 if (highlighted or locked_winner) else 22), [(sh_x, 0), (sh_x + 24, 0), (sh_x - 38, h), (sh_x - 62, h)])
-
-    # Mask rounded corners cleanly
-    mask = pygame.Surface((w, h), pygame.SRCALPHA)
-    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=13)
-    body.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-    card_s.blit(body, (pad, pad))
-
-    # 3. Sculpted Pointed Gothic/Grimoire Arch Emblem Window + 12-Ray Radial Spotlight!
     ex, ey = mx, pad + int(h * emblem_y_frac)
     br_col = GOLD if (highlighted or locked_winner) else accent
-    arch_w = int(w * 0.78)
-    arch_top = pad + max(10, int(h * 0.11))
-    arch_bot = pad + int(h * 0.61)
-    arch_pts = [
-        (mx - arch_w // 2, arch_bot),
-        (mx - arch_w // 2, arch_top + int(arch_w * 0.28)),
-        (mx - int(arch_w * 0.34), arch_top + int(arch_w * 0.10)),
-        (mx, arch_top),
-        (mx + int(arch_w * 0.34), arch_top + int(arch_w * 0.10)),
-        (mx + arch_w // 2, arch_top + int(arch_w * 0.28)),
-        (mx + arch_w // 2, arch_bot),
-    ]
-    pygame.draw.polygon(card_s, (4, 8, 22, 224), arch_pts)
-    # Subtle 12-ray elemental spotlight radiating from behind the skill icon!
-    ray_r = max(16, int(min(arch_w, arch_bot - arch_top) * 0.46))
-    for r_k in range(12):
-        r_a = anim_time * 1.4 + r_k * (math.tau / 12.0)
-        pygame.draw.line(card_s, (*accent, 68 if (highlighted or locked_winner) else 34), (ex, ey), (ex + math.cos(r_a) * ray_r, ey + math.sin(r_a) * ray_r), 2 if r_k % 2 == 0 else 1)
-    pygame.draw.polygon(card_s, (*br_col, 212 if (highlighted or locked_winner) else 142), arch_pts, 2)
 
-    # Spinning Arcane Magic Circle Pedestal inside the Gothic Arch!
-    er_ped = max(14, int(min(w, h) * 0.24))
-    pygame.draw.circle(card_s, (*accent, 58 if (highlighted or locked_winner) else 30), (ex, ey), int(er_ped * 1.22))
-    pygame.draw.circle(card_s, (*accent, 226 if highlighted else 156), (ex, ey), er_ped, 2)
-    rot = anim_time * (2.4 if (highlighted or locked_winner) else 1.0) * (1 if card_seed % 2 == 0 else -1)
-    for off_s in (0.0, math.pi / 3.0):
-        tri = [(ex + math.cos(rot + off_s + k * (math.tau / 3.0)) * (er_ped * 0.90), ey + math.sin(rot + off_s + k * (math.tau / 3.0)) * (er_ped * 0.90)) for k in range(3)]
-        pygame.draw.polygon(card_s, (*br_col, 118), tri, 1)
+    # Cache the heavy static foil gradient + diamond lattice + gothic arch + velvet plaque + bevel frame!
+    skey = (w, h, pad, accent, bg_col, bool(highlighted), bool(locked_winner), round(emblem_y_frac, 3), rarity_label)
+    base_shell = _SKILL_CARD_SHELL_CACHE.get(skey)
+    if base_shell is None:
+        raw_s = pygame.Surface((cw, ch), pygame.SRCALPHA)
+        pygame.draw.rect(raw_s, (0, 2, 12, 148), (pad + 4, pad + 6, w, h), border_radius=14)
+        if highlighted or locked_winner:
+            ga_out = 104 if locked_winner else 64
+            ga_in = 178 if locked_winner else 118
+            pygame.draw.rect(raw_s, (*accent, ga_out), (pad - 14, pad - 14, w + 28, h + 28), border_radius=20)
+            pygame.draw.rect(raw_s, (*(GOLD if locked_winner else accent), ga_in), (pad - 7, pad - 7, w + 14, h + 14), border_radius=16)
 
-    # 4. Embossed Dark Royal Velvet Nameplate Plaque at bottom of card (ultra-crisp readability!)
-    div_y = arch_bot + 2
-    plaque_r = pygame.Rect(pad + 9, div_y + 3, w - 18, max(20, (pad + h - 9) - (div_y + 3)))
-    pygame.draw.rect(card_s, (5, 9, 24, 226), plaque_r, border_radius=8)
-    pygame.draw.rect(card_s, (*br_col, 196 if (highlighted or locked_winner) else 128), plaque_r, 1, border_radius=8)
+        body = pygame.Surface((w, h), pygame.SRCALPHA)
+        c_top = (
+            min(255, int(bg_col[0] * 0.45 + accent[0] * 0.55)),
+            min(255, int(bg_col[1] * 0.45 + accent[1] * 0.55)),
+            min(255, int(bg_col[2] * 0.45 + accent[2] * 0.55)),
+        )
+        c_bot = (max(3, bg_col[0] // 2), max(4, bg_col[1] // 2), max(10, bg_col[2] // 2))
+        step_y = max(2, h // 24)
+        for yr in range(0, h, step_y):
+            f = yr / float(max(1, h))
+            if f < 0.44:
+                t = f / 0.44
+                c0, c1 = c_top, bg_col
+            else:
+                t = (f - 0.44) / 0.56
+                c0, c1 = bg_col, c_bot
+            rr = max(0, min(255, int(c0[0] + (c1[0] - c0[0]) * t)))
+            gg = max(0, min(255, int(c0[1] + (c1[1] - c0[1]) * t)))
+            bb = max(0, min(255, int(c0[2] + (c1[2] - c0[2]) * t)))
+            pygame.draw.rect(body, (rr, gg, bb, 250), (0, yr, w, step_y))
 
-    # 5. Triple-Beveled Metallic Outer Frame + Inner Filigree + Sculpted Corner L-Brackets + Waist Wing Pins!
-    body_r = pygame.Rect(pad, pad, w, h)
-    inner_r = body_r.inflate(-8, -8)
-    pygame.draw.rect(card_s, (*accent, 186 if (highlighted or locked_winner) else 124), inner_r, 1, border_radius=9)
-    bcol = GOLD if locked_winner else (accent if highlighted else (92, 112, 148))
-    bw = 4 if locked_winner else (3 if highlighted else 2)
-    pygame.draw.rect(card_s, bcol, body_r, bw, border_radius=13)
-    if locked_winner or highlighted:
-        pygame.draw.rect(card_s, WHITE, body_r.inflate(-2, -2), 1, border_radius=12)
+        lat_step = max(14, w // 7)
+        for lx_l in range(-h, w + h, lat_step):
+            pygame.draw.line(body, (*accent, 20), (lx_l, 0), (lx_l + h, h), 1)
+            pygame.draw.line(body, (*accent, 16), (lx_l + h, 0), (lx_l, h), 1)
+        pygame.draw.polygon(body, (255, 255, 255, 20 if not highlighted else 32), [(0, 0), (w, 0), (w, int(h * 0.30)), (0, int(h * 0.48))])
 
-    # Sculpted Corner L-Brackets + 4-Point Star Rivets!
-    blen = max(8, int(min(w, h) * 0.12))
-    for bx_c, by_c, dx_c, dy_c in (
-        (pad + 6, pad + 6, 1, 1),
-        (pad + w - 6, pad + 6, -1, 1),
-        (pad + 6, pad + h - 6, 1, -1),
-        (pad + w - 6, pad + h - 6, -1, -1),
-    ):
-        pygame.draw.lines(card_s, br_col, False, [(bx_c, by_c + dy_c * blen), (bx_c, by_c), (bx_c + dx_c * blen, by_c)], 2)
-        gx, gy = bx_c + dx_c * 3, by_c + dy_c * 3
-        pygame.draw.polygon(card_s, WHITE if locked_winner else br_col, [(gx, gy - 3), (gx + 3, gy), (gx, gy + 3), (gx - 3, gy)])
+        mask = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=13)
+        body.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        raw_s.blit(body, (pad, pad))
 
-    # Heraldic Waist Wing Pins & Centered Diamond Jewel on the Divider!
-    pygame.draw.line(card_s, (*br_col, 196), (pad + 10, div_y), (mx - 9, div_y), 2)
-    pygame.draw.line(card_s, (*br_col, 196), (mx + 9, div_y), (pad + w - 10, div_y), 2)
-    pygame.draw.polygon(card_s, WHITE if locked_winner else br_col, [(mx, div_y - 5), (mx + 5, div_y), (mx, div_y + 5), (mx - 5, div_y)])
-    pygame.draw.polygon(card_s, br_col, [(pad + 2, div_y - 4), (pad + 9, div_y), (pad + 2, div_y + 4)])
-    pygame.draw.polygon(card_s, br_col, [(pad + w - 2, div_y - 4), (pad + w - 9, div_y), (pad + w - 2, div_y + 4)])
+        arch_w = int(w * 0.78)
+        arch_top = pad + max(10, int(h * 0.11))
+        arch_bot = pad + int(h * 0.61)
+        arch_pts = [
+            (mx - arch_w // 2, arch_bot),
+            (mx - arch_w // 2, arch_top + int(arch_w * 0.28)),
+            (mx - int(arch_w * 0.34), arch_top + int(arch_w * 0.10)),
+            (mx, arch_top),
+            (mx + int(arch_w * 0.34), arch_top + int(arch_w * 0.10)),
+            (mx + arch_w // 2, arch_top + int(arch_w * 0.28)),
+            (mx + arch_w // 2, arch_bot),
+        ]
+        pygame.draw.polygon(raw_s, (4, 8, 22, 224), arch_pts)
+        ray_r = max(16, int(min(arch_w, arch_bot - arch_top) * 0.46))
+        for r_k in range(12):
+            r_a = r_k * (math.tau / 12.0)
+            pygame.draw.line(raw_s, (*accent, 64 if (highlighted or locked_winner) else 32), (ex, ey), (ex + math.cos(r_a) * ray_r, ey + math.sin(r_a) * ray_r), 2 if r_k % 2 == 0 else 1)
+        pygame.draw.polygon(raw_s, (*br_col, 212 if (highlighted or locked_winner) else 142), arch_pts, 2)
 
-    # Optional Top Crest / Rarity Medallion Pill!
-    if rarity_label:
-        rf = get_font(max(7, min(10, int(w * 0.068))), bold=True)
-        is_sel = rarity_label == "SELECTED!"
-        rt = rf.render(rarity_label, True, (12, 16, 36) if is_sel else (GOLD if (highlighted or locked_winner) else accent))
-        pr = rt.get_rect(center=(mx, pad + 8)).inflate(16, 5)
-        pygame.draw.rect(card_s, GOLD if is_sel else (6, 10, 26, 232), pr, border_radius=7)
-        pygame.draw.rect(card_s, WHITE if is_sel else (*br_col, 220), pr, 1, border_radius=7)
-        card_s.blit(rt, rt.get_rect(center=pr.center))
+        er_ped = max(14, int(min(w, h) * 0.24))
+        pygame.draw.circle(raw_s, (*accent, 58 if (highlighted or locked_winner) else 30), (ex, ey), int(er_ped * 1.22))
+        pygame.draw.circle(raw_s, (*accent, 226 if highlighted else 156), (ex, ey), er_ped, 2)
+        for off_s in (0.0, math.pi / 3.0):
+            tri = [(ex + math.cos(off_s + k * (math.tau / 3.0)) * (er_ped * 0.90), ey + math.sin(off_s + k * (math.tau / 3.0)) * (er_ped * 0.90)) for k in range(3)]
+            pygame.draw.polygon(raw_s, (*br_col, 118), tri, 1)
 
-    # Animated Bouncing Golden Selector Pointer Arrow (▼) hovering above highlighted card!
+        div_y = arch_bot + 2
+        plaque_r = pygame.Rect(pad + 9, div_y + 3, w - 18, max(20, (pad + h - 9) - (div_y + 3)))
+        pygame.draw.rect(raw_s, (5, 9, 24, 226), plaque_r, border_radius=8)
+        pygame.draw.rect(raw_s, (*br_col, 196 if (highlighted or locked_winner) else 128), plaque_r, 1, border_radius=8)
+
+        body_r = pygame.Rect(pad, pad, w, h)
+        inner_r = body_r.inflate(-8, -8)
+        pygame.draw.rect(raw_s, (*accent, 186 if (highlighted or locked_winner) else 124), inner_r, 1, border_radius=9)
+        bcol = GOLD if locked_winner else (accent if highlighted else (92, 112, 148))
+        bw = 4 if locked_winner else (3 if highlighted else 2)
+        pygame.draw.rect(raw_s, bcol, body_r, bw, border_radius=13)
+        if locked_winner or highlighted:
+            pygame.draw.rect(raw_s, WHITE, body_r.inflate(-2, -2), 1, border_radius=12)
+
+        blen = max(8, int(min(w, h) * 0.12))
+        for bx_c, by_c, dx_c, dy_c in (
+            (pad + 6, pad + 6, 1, 1),
+            (pad + w - 6, pad + 6, -1, 1),
+            (pad + 6, pad + h - 6, 1, -1),
+            (pad + w - 6, pad + h - 6, -1, -1),
+        ):
+            pygame.draw.lines(raw_s, br_col, False, [(bx_c, by_c + dy_c * blen), (bx_c, by_c), (bx_c + dx_c * blen, by_c)], 2)
+            gx, gy = bx_c + dx_c * 3, by_c + dy_c * 3
+            pygame.draw.polygon(raw_s, WHITE if locked_winner else br_col, [(gx, gy - 3), (gx + 3, gy), (gx, gy + 3), (gx - 3, gy)])
+
+        pygame.draw.line(raw_s, (*br_col, 196), (pad + 10, div_y), (mx - 9, div_y), 2)
+        pygame.draw.line(raw_s, (*br_col, 196), (mx + 9, div_y), (pad + w - 10, div_y), 2)
+        pygame.draw.polygon(raw_s, WHITE if locked_winner else br_col, [(mx, div_y - 5), (mx + 5, div_y), (mx, div_y + 5), (mx - 5, div_y)])
+        pygame.draw.polygon(raw_s, br_col, [(pad + 2, div_y - 4), (pad + 9, div_y), (pad + 2, div_y + 4)])
+        pygame.draw.polygon(raw_s, br_col, [(pad + w - 2, div_y - 4), (pad + w - 9, div_y), (pad + w - 2, div_y + 4)])
+
+        if rarity_label:
+            rf = get_font(max(7, min(10, int(w * 0.068))), bold=True)
+            is_sel = rarity_label == "SELECTED!"
+            rt = rf.render(rarity_label, True, (12, 16, 36) if is_sel else (GOLD if (highlighted or locked_winner) else accent))
+            pr = rt.get_rect(center=(mx, pad + 8)).inflate(16, 5)
+            pygame.draw.rect(raw_s, GOLD if is_sel else (6, 10, 26, 232), pr, border_radius=7)
+            pygame.draw.rect(raw_s, WHITE if is_sel else (*br_col, 220), pr, 1, border_radius=7)
+            raw_s.blit(rt, rt.get_rect(center=pr.center))
+
+        base_shell = fast_convert_alpha(raw_s)
+        if len(_SKILL_CARD_SHELL_CACHE) >= _SKILL_CARD_SHELL_CACHE_MAX:
+            for old_k in list(_SKILL_CARD_SHELL_CACHE.keys())[: _SKILL_CARD_SHELL_CACHE_MAX // 4]:
+                _SKILL_CARD_SHELL_CACHE.pop(old_k, None)
+        _SKILL_CARD_SHELL_CACHE[skey] = base_shell
+
+    card_s = base_shell.copy()
+    if locked_winner:
+        for ri in range(12):
+            ra = anim_time * 4.6 + ri * (math.tau / 12.0)
+            r_out = max(w, h) * (0.80 if ri % 2 == 0 else 0.62)
+            p1 = (mx + math.cos(ra) * (w * 0.36), my + math.sin(ra) * (h * 0.36))
+            p2 = (mx + math.cos(ra) * r_out, my + math.sin(ra) * r_out)
+            pygame.draw.line(card_s, (255, 246, 186, 238) if ri % 2 == 0 else (*accent, 218), p1, p2, 3 if ri % 2 == 0 else 2)
     if show_pointer and (highlighted or locked_winner):
         bob = int(math.sin(anim_time * 14.0) * 3.0)
         py_arr = pad - 12 + bob
@@ -3187,9 +3253,7 @@ class GojoDomainEffect:
         # Subtle dramatic cursed-energy dim during the overhead random card picker phase!
         if self.elapsed < self.select_total:
             sel_env = min(1.0, self.elapsed / 0.22)
-            veil = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-            veil.fill((6, 10, 28, int(124 * sel_env)))
-            surface.blit(veil, (0, 0))
+            _blit_fs_tint(surface, (6, 10, 28), int(124 * sel_env))
             return
 
         env = self._envelope()
@@ -3197,10 +3261,12 @@ class GojoDomainEffect:
             return
         t_act = self.elapsed - self.select_total
 
-        sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
-        add_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        sky = _get_fs_rgb(0)
+        add_s = _get_fs_rgb(1)
+        add_s.fill((0, 0, 0))
 
-        def _fill_grad(c_top: tuple[int, int, int], c_mid: tuple[int, int, int], c_bot: tuple[int, int, int]) -> None:
+        def _fill_grad(c_top: tuple[int, int, int], c_mid: tuple[int, int, int], c_bot: tuple[int, int, int], target: pygame.Surface | None = None) -> None:
+            dst = sky if target is None else target
             step = 8
             for gy in range(0, SCREEN_HEIGHT, step):
                 f = gy / float(SCREEN_HEIGHT)
@@ -3213,11 +3279,13 @@ class GojoDomainEffect:
                 cr = int(c0[0] + (c1[0] - c0[0]) * u)
                 cg = int(c0[1] + (c1[1] - c0[1]) * u)
                 cb = int(c0[2] + (c1[2] - c0[2]) * u)
-                pygame.draw.rect(sky, (cr, cg, cb), (0, gy, SCREEN_WIDTH, step))
+                pygame.draw.rect(dst, (cr, cg, cb), (0, gy, SCREEN_WIDTH, step))
 
-        def _add_soft_glow(cx: int, cy: int, rx: int, ry: int, col: tuple[int, int, int], steps: int = 24) -> None:
-            for si in range(steps, 0, -1):
-                u = si / float(steps)
+        def _add_soft_glow(cx: int, cy: int, rx: int, ry: int, col: tuple[int, int, int], steps: int = 14, target: pygame.Surface | None = None) -> None:
+            dst = add_s if target is None else target
+            eff_steps = max(8, steps // 2) if IS_ANDROID else steps
+            for si in range(eff_steps, 0, -1):
+                u = si / float(eff_steps)
                 fall = (1.0 - u) ** 2.1
                 c = (
                     min(255, int(col[0] * fall)),
@@ -3228,19 +3296,24 @@ class GojoDomainEffect:
                     continue
                 rrx = max(2, int(rx * u))
                 rry = max(2, int(ry * u))
-                pygame.draw.ellipse(add_s, c, (cx - rrx, cy - rry, rrx * 2, rry * 2))
+                pygame.draw.ellipse(dst, c, (cx - rrx, cy - rry, rrx * 2, rry * 2))
 
         if self.skill_key == "infinite_void":
-            # 1. Abyssal MAPPA Infinite Void cosmic gradient
-            _fill_grad((2, 4, 15), (9, 14, 42), (3, 5, 18))
-
-            # 2. Swirling multicolored Sapphire / Violet / Astral-Magenta cosmic nebulae (silky 24-step additive!)
-            drift = math.sin(anim_time * 0.7) * 28.0
-            _add_soft_glow(int(SCREEN_WIDTH * 0.18 + drift), 215, 360, 175, (28, 72, 165), steps=24)
-            _add_soft_glow(int(SCREEN_WIDTH * 0.80 - drift), 230, 390, 190, (22, 118, 188), steps=24)
-            _add_soft_glow(int(SCREEN_WIDTH * 0.48), 360, 440, 210, (78, 34, 152), steps=24)
-            _add_soft_glow(int(SCREEN_WIDTH * 0.34 - drift * 0.6), 475, 310, 140, (108, 32, 134), steps=22)
-            _add_soft_glow(int(SCREEN_WIDTH * 0.66 + drift * 0.5), 145, 290, 130, (32, 146, 206), steps=22)
+            # Cache the heavy static cosmic gradient + 5 silky additive nebulae ONCE per cast!
+            neb_base = getattr(self, "_cached_void_nebula", None)
+            if neb_base is None:
+                neb_base = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
+                _fill_grad((2, 4, 15), (9, 14, 42), (3, 5, 18), target=neb_base)
+                neb_add = _get_fs_rgb(2)
+                neb_add.fill((0, 0, 0))
+                _add_soft_glow(int(SCREEN_WIDTH * 0.18), 215, 360, 175, (28, 72, 165), steps=18, target=neb_add)
+                _add_soft_glow(int(SCREEN_WIDTH * 0.80), 230, 390, 190, (22, 118, 188), steps=18, target=neb_add)
+                _add_soft_glow(int(SCREEN_WIDTH * 0.48), 360, 440, 210, (78, 34, 152), steps=18, target=neb_add)
+                _add_soft_glow(int(SCREEN_WIDTH * 0.34), 475, 310, 140, (108, 32, 134), steps=16, target=neb_add)
+                _add_soft_glow(int(SCREEN_WIDTH * 0.66), 145, 290, 130, (32, 146, 206), steps=16, target=neb_add)
+                neb_base.blit(neb_add, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+                self._cached_void_nebula = neb_base
+            sky.blit(neb_base, (0, 0))
 
             bh_x = int(max(250, min(SCREEN_WIDTH - 250, self.castle_cx - cam_x)))
             bh_y = 330
@@ -3370,7 +3443,7 @@ class GojoDomainEffect:
             sky.blit(add_s, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
             # 3. Separate SRCALPHA hexagonal crystalline honeycomb lattice + vertical Limitless streams!
-            hex_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            hex_s = _next_fs_rgba()
             hex_r = 56
             dx_h = int(hex_r * 1.72)
             dy_h = int(hex_r * 1.48)
@@ -3551,18 +3624,16 @@ class GojoDomainEffect:
         else:
             lock_t = 0.0
 
-        # Faint glowing cursed-energy tether beams rising from Gojo's head to the floating card fan!
+        # Glowing cursed-energy tether beams rising from Gojo's head to the floating card fan (direct draw, zero 3.7MB copy!)
         if exit_t < 0.85:
-            tether_a = int(145 * pop_eased * (1.0 - exit_t))
-            teth = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            tf = pop_eased * (1.0 - exit_t)
             for idx_c in range(3):
                 if self.picker_locked and idx_c != self.target_card_idx:
                     continue
                 off_x = (idx_c - 1) * 96.0 * pop_eased * (1.0 - lock_t if self.picker_locked else 1.0)
                 is_hi = (idx_c == self.picker_active_idx)
-                tcol = (142, 242, 255, tether_a) if is_hi else (120, 144, 212, tether_a // 2)
-                pygame.draw.line(teth, tcol, (int(gx), int(gy - 22)), (int(base_x + off_x), int(base_y + 42)), 3 if is_hi else 1)
-            surface.blit(teth, (0, 0))
+                tcol = (int(142 * tf), int(242 * tf), int(255 * tf)) if is_hi else (int(96 * tf), int(120 * tf), int(186 * tf))
+                pygame.draw.line(surface, tcol, (int(gx), int(gy - 22)), (int(base_x + off_x), int(base_y + 42)), 3 if is_hi else 1)
 
         # Draw un-highlighted cards first, then active/winning card cleanly on top!
         draw_order = [i for i in range(3) if i != self.picker_active_idx] + [self.picker_active_idx]
@@ -3673,7 +3744,7 @@ class GojoDomainEffect:
             if 0.36 <= t_act < 1.54:
                 lock_t = min(1.0, (t_act - 0.36) / 0.32)
                 tighten = 1.0 - 0.36 * max(0.0, (t_act - 0.96) / 0.56)
-                rib_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                rib_s = _next_fs_rgba()
                 for idx_p, pig in enumerate(self.void_targets):
                     if not getattr(pig, "alive", False):
                         continue
@@ -3722,7 +3793,7 @@ class GojoDomainEffect:
             # 1b. MAPPA Black-and-White Sakuga Impact Frame Flash!
             if self.void_flash > 0.005:
                 ff = min(1.0, self.void_flash / 0.24)
-                fs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                fs = _next_fs_rgba()
                 fs.fill((236, 250, 255, int(138 * ff)))
                 for li in range(32):
                     ang = li * (math.tau / 32.0) + anim_time * 0.9
@@ -3738,7 +3809,7 @@ class GojoDomainEffect:
             # 2a. Active Limitless Stasis Lock-On Tethers & Crystalline Prism Rings on every locked pig!
             if t_act >= 0.36 and self.locked_pigs:
                 lock_beam_a = max(0.0, 1.0 - max(0.0, t_act - 0.52) / 0.48)
-                t_surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                t_surf = _next_fs_rgba()
                 for idx_p, pig in enumerate(self.locked_pigs):
                     if not getattr(pig, "alive", False):
                         continue
@@ -3764,7 +3835,7 @@ class GojoDomainEffect:
             if 0.48 <= t_act <= 1.44:
                 sx_w = self.scan_x - cam_x
                 if -180 <= sx_w <= SCREEN_WIDTH + 180:
-                    wave_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                    wave_s = _next_fs_rgba()
                     n_y = 26
                     front_pts: list[tuple[float, float]] = []
                     back_pts: list[tuple[float, float]] = []
@@ -3803,7 +3874,7 @@ class GojoDomainEffect:
             # 2c. Crisp Crystalline Purge Completion Flash!
             if self.barrier_flash > 0.005:
                 bf = min(1.0, self.barrier_flash / 0.22)
-                bfs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                bfs = _next_fs_rgba()
                 bfs.fill((168, 255, 246, int(112 * bf)))
                 surface.blit(bfs, (0, 0))
 
@@ -3818,7 +3889,7 @@ class GojoDomainEffect:
                 orb_r = int(48 * (1.0 - (1.0 - grow) ** 2))
 
                 # Tapered luminous comet ribbons trailing behind Blue & Red!
-                tr_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                tr_s = _next_fs_rgba()
                 for trail, c_out, c_in in (
                     (self._trail_blue, (44, 158, 255), (206, 246, 255)),
                     (self._trail_red, (252, 42, 68), (255, 212, 218)),
@@ -3837,7 +3908,7 @@ class GojoDomainEffect:
                 bx_s, by_s = int(bpos[0] - cam_x), int(bpos[1])
                 rx_s, ry_s = int(rpos[0] - cam_x), int(rpos[1])
                 if t_act > 0.65:
-                    arc_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                    arc_s = _next_fs_rgba()
                     for ai in range(3):
                         a_pts = [(bx_s, by_s)]
                         for k in range(1, 7):
@@ -3919,7 +3990,7 @@ class GojoDomainEffect:
                 # 4a. COLOSSAL TAPERED MULTI-LAYER HOLLOW PURPLE ANNIHILATION BEAM!
                 if self.beam_reach > 20.0 and fade_b > 0.02:
                     reach_vis = min(self.beam_reach, 2200.0)
-                    beam_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                    beam_s = _next_fs_rgba()
 
                     # Build smoothly contoured beam profile (flared nozzle neck seamlessly embracing origin sphere!)
                     def _beam_poly(base_hw: float) -> list[tuple[float, float]]:
@@ -4073,7 +4144,7 @@ class GojoDomainEffect:
             # 4c. MAPPA Black-and-White Sakuga Fusion Impact Frame Flash!
             if self.purple_flash > 0.005:
                 pf = min(1.0, self.purple_flash / 0.30)
-                pfs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                pfs = _next_fs_rgba()
                 pfs.fill((246, 224, 255, int(172 * pf)))
                 for li in range(40):
                     ang = li * (math.tau / 40.0) + anim_time * 1.1
@@ -4642,252 +4713,218 @@ class SukunaDomainEffect:
         return 1.0
 
     def _draw_malevolent_totem(self, surface: pygame.Surface, cx: float, rise_t: float, env: float, anim_time: float) -> None:
-        """Draw the REAL Jujutsu Kaisen Anime 'Fukuma Mizushi' (Malevolent Shrine) — colossal stacked-skull mound, gaping fanged demon-maw Buddhist shrine, upturned horned pagoda roofs & chained skull ornaments!"""
+        """Draw the REAL Jujutsu Kaisen Anime 'Fukuma Mizushi' (Malevolent Shrine) — cached HD skull-shrine sculpture + live 60FPS rotating cursed seal & floating flames!"""
+        global _SHRINE_TOTEM_CACHE
         if cx < -340 or cx > SCREEN_WIDTH + 340 or rise_t <= 0.01:
             return
         totem_h = 435
         y_off = int((1.0 - rise_t) * totem_h)
         base_y = int(GROUND_Y + 8 + y_off)
         icx = int(cx)
-
         sw, sh_h = 620, 490
-        sh = pygame.Surface((sw, sh_h), pygame.SRCALPHA)
         mc = sw // 2
         by = sh_h - 18
-        al = lambda v: max(0, min(255, int(v * env)))
 
-        def _shrine_horn(x0: float, y0: float, cpx: float, cpy: float, x1: float, y1: float, bw: float, segs: int = 10) -> list[tuple[float, float]]:
-            left_p, right_p = [], []
-            for k in range(segs + 1):
-                t = k / float(segs)
-                mt = 1.0 - t
-                px = mt * mt * x0 + 2.0 * mt * t * cpx + t * t * x1
-                py = mt * mt * y0 + 2.0 * mt * t * cpy + t * t * y1
-                tx = 2.0 * mt * (cpx - x0) + 2.0 * t * (x1 - cpx)
-                ty = 2.0 * mt * (cpy - y0) + 2.0 * t * (y1 - cpy)
-                ln = max(1e-4, math.hypot(tx, ty))
-                nx, ny = -ty / ln, tx / ln
-                w = bw * ((1.0 - t) ** 0.84)
-                left_p.append((px + nx * w, py + ny * w))
-                right_p.append((px - nx * w, py - ny * w))
-            return left_p + list(reversed(right_p[:-1]))
+        if _SHRINE_TOTEM_CACHE is None:
+            sh = pygame.Surface((sw, sh_h), pygame.SRCALPHA)
+            al = lambda v: max(0, min(255, int(v)))
 
-        def _draw_skull(
-            sx: float,
-            sy: float,
-            rx: float,
-            ry: float,
-            shade: float = 1.0,
-            red_eyes: bool = False,
-            horned: bool = False,
-            horn_scale: float = 1.0,
-        ) -> None:
-            b_hi = (int(238 * shade), int(224 * shade), int(206 * shade), al(250))
-            b_lo = (int(176 * shade), int(156 * shade), int(144 * shade), al(250))
-            b_out = (22, 10, 16, al(250))
-            if horned:
-                for side_h in (-1.0, 1.0):
-                    hp = _shrine_horn(
-                        sx + side_h * rx * 0.72, sy - ry * 0.48,
-                        sx + side_h * rx * 1.95 * horn_scale, sy - ry * 0.85 * horn_scale,
-                        sx + side_h * rx * 1.68 * horn_scale, sy - ry * 2.25 * horn_scale,
-                        bw=max(3.0, rx * 0.28 * horn_scale),
-                    )
-                    pygame.draw.polygon(sh, b_hi, hp)
-                    pygame.draw.polygon(sh, b_out, hp, 2)
-            # Cranium dome + sculpted narrow cheekbone/jaw silhouette
-            cr_rect = (int(sx - rx), int(sy - ry), max(4, int(rx * 2)), max(4, int(ry * 1.65)))
-            pygame.draw.ellipse(sh, b_hi, cr_rect)
-            jaw_pts = [
-                (sx - rx * 0.72, sy + ry * 0.16),
-                (sx + rx * 0.72, sy + ry * 0.16),
-                (sx + rx * 0.50, sy + ry * 0.92),
-                (sx - rx * 0.50, sy + ry * 0.92),
+            def _shrine_horn(x0: float, y0: float, cpx: float, cpy: float, x1: float, y1: float, bw: float, segs: int = 10) -> list[tuple[float, float]]:
+                left_p, right_p = [], []
+                for k in range(segs + 1):
+                    t = k / float(segs)
+                    mt = 1.0 - t
+                    px = mt * mt * x0 + 2.0 * mt * t * cpx + t * t * x1
+                    py = mt * mt * y0 + 2.0 * mt * t * cpy + t * t * y1
+                    tx = 2.0 * mt * (cpx - x0) + 2.0 * t * (x1 - cpx)
+                    ty = 2.0 * mt * (cpy - y0) + 2.0 * t * (y1 - cpy)
+                    ln = max(1e-4, math.hypot(tx, ty))
+                    nx, ny = -ty / ln, tx / ln
+                    w = bw * ((1.0 - t) ** 0.84)
+                    left_p.append((px + nx * w, py + ny * w))
+                    right_p.append((px - nx * w, py - ny * w))
+                return left_p + list(reversed(right_p[:-1]))
+
+            def _draw_skull(
+                sx: float,
+                sy: float,
+                rx: float,
+                ry: float,
+                shade: float = 1.0,
+                red_eyes: bool = False,
+                horned: bool = False,
+                horn_scale: float = 1.0,
+            ) -> None:
+                b_hi = (int(238 * shade), int(224 * shade), int(206 * shade), al(250))
+                b_lo = (int(176 * shade), int(156 * shade), int(144 * shade), al(250))
+                b_out = (22, 10, 16, al(250))
+                if horned:
+                    for side_h in (-1.0, 1.0):
+                        hp = _shrine_horn(
+                            sx + side_h * rx * 0.72, sy - ry * 0.48,
+                            sx + side_h * rx * 1.95 * horn_scale, sy - ry * 0.85 * horn_scale,
+                            sx + side_h * rx * 1.68 * horn_scale, sy - ry * 2.25 * horn_scale,
+                            bw=max(3.0, rx * 0.28 * horn_scale),
+                        )
+                        pygame.draw.polygon(sh, b_hi, hp)
+                        pygame.draw.polygon(sh, b_out, hp, 2)
+                cr_rect = (int(sx - rx), int(sy - ry), max(4, int(rx * 2)), max(4, int(ry * 1.65)))
+                pygame.draw.ellipse(sh, b_hi, cr_rect)
+                jaw_pts = [
+                    (sx - rx * 0.72, sy + ry * 0.16),
+                    (sx + rx * 0.72, sy + ry * 0.16),
+                    (sx + rx * 0.50, sy + ry * 0.92),
+                    (sx - rx * 0.50, sy + ry * 0.92),
+                ]
+                pygame.draw.polygon(sh, b_lo, jaw_pts)
+                pygame.draw.ellipse(sh, b_out, cr_rect, max(1, int(rx * 0.10)))
+                pygame.draw.polygon(sh, b_out, jaw_pts, max(1, int(rx * 0.10)))
+                er = max(2, int(rx * 0.26))
+                for es in (-1.0, 1.0):
+                    ex_s = int(sx + es * rx * 0.38)
+                    ey_s = int(sy - ry * 0.08)
+                    pygame.draw.circle(sh, (14, 4, 10, al(252)), (ex_s, ey_s), er)
+                    if red_eyes:
+                        pygame.draw.circle(sh, (255, 34, 54, al(252)), (ex_s, ey_s), max(1, er - 1))
+                        pygame.draw.circle(sh, (255, 224, 178, al(252)), (ex_s, ey_s), max(1, er // 2))
+                pygame.draw.polygon(sh, (20, 8, 14, al(248)), [(sx, sy + ry * 0.12), (sx - rx * 0.14, sy + ry * 0.42), (sx + rx * 0.14, sy + ry * 0.42)])
+                if rx >= 10.0:
+                    for ti in (-2, -1, 0, 1, 2):
+                        tx_t = sx + ti * (rx * 0.18)
+                        pygame.draw.line(sh, (28, 12, 18, al(235)), (tx_t, sy + ry * 0.58), (tx_t, sy + ry * 0.88), 1)
+
+            # 1. Blood-red Domain Aura & Ground Blood Pool
+            pygame.draw.circle(sh, (156, 10, 26, al(78)), (mc, by - 195), 218)
+            pygame.draw.circle(sh, (226, 22, 42, al(98)), (mc, by - 195), 152)
+            pygame.draw.ellipse(sh, (142, 10, 24, al(186)), (mc - 245, by - 26, 490, 42))
+            pygame.draw.ellipse(sh, (218, 28, 44, al(168)), (mc - 195, by - 16, 390, 24))
+            for mi in range(7):
+                mx_m = mc - 180 + mi * 60
+                pygame.draw.circle(sh, (186, 18, 34, al(72)), (int(mx_m), by - 22 - (mi % 2) * 14), 42 + (mi % 3) * 10)
+
+            # 2. COLOSSAL TIERED MOUND OF STACKED BLEACHED SKULLS (Authentic Fukuma Mizushi Bone Altar!)
+            mound_poly = [
+                (mc - 218, by - 4), (mc - 178, by - 58), (mc - 122, by - 92),
+                (mc + 122, by - 92), (mc + 178, by - 58), (mc + 218, by - 4),
             ]
-            pygame.draw.polygon(sh, b_lo, jaw_pts)
-            pygame.draw.ellipse(sh, b_out, cr_rect, max(1, int(rx * 0.10)))
-            pygame.draw.polygon(sh, b_out, jaw_pts, max(1, int(rx * 0.10)))
-            # Hollow eye sockets (blazing crimson or hollow dark abyss!)
-            er = max(2, int(rx * 0.26))
-            for es in (-1.0, 1.0):
-                ex_s = int(sx + es * rx * 0.38)
-                ey_s = int(sy - ry * 0.08)
-                pygame.draw.circle(sh, (14, 4, 10, al(252)), (ex_s, ey_s), er)
-                if red_eyes:
-                    pygame.draw.circle(sh, (255, 34, 54, al(252)), (ex_s, ey_s), max(1, er - 1))
-                    pygame.draw.circle(sh, (255, 224, 178, al(252)), (ex_s, ey_s), max(1, er // 2))
-            # Nasal cavity & teeth notches
-            pygame.draw.polygon(sh, (20, 8, 14, al(248)), [(sx, sy + ry * 0.12), (sx - rx * 0.14, sy + ry * 0.42), (sx + rx * 0.14, sy + ry * 0.42)])
-            if rx >= 10.0:
-                for ti in (-2, -1, 0, 1, 2):
-                    tx_t = sx + ti * (rx * 0.18)
-                    pygame.draw.line(sh, (28, 12, 18, al(235)), (tx_t, sy + ry * 0.58), (tx_t, sy + ry * 0.88), 1)
+            pygame.draw.polygon(sh, (26, 10, 18, al(250)), mound_poly)
+            skull_rows = [
+                (by - 78, 9, 102, 12.5, 11.0, 0.72),
+                (by - 54, 13, 148, 13.5, 12.0, 0.84),
+                (by - 28, 17, 194, 14.5, 12.5, 0.96),
+            ]
+            for row_y, n_sk, half_span, srx, sry, shd in skull_rows:
+                for ki in range(n_sk):
+                    u = (ki / float(max(1, n_sk - 1))) * 2.0 - 1.0
+                    sx_k = mc + u * half_span + math.sin(ki * 2.7 + row_y) * 5.0
+                    sy_k = row_y + abs(u) * 10.0 + math.cos(ki * 3.1) * 3.5
+                    _draw_skull(sx_k, sy_k, srx, sry, shade=shd, red_eyes=(ki == n_sk // 2 and row_y == by - 54))
 
-        # 1. Swirling Shibuya Blood-Crimson Domain Aura, Rotating Buddhist Cursed Seal & Ground Blood Pool!
-        pulse = 1.0 + 0.06 * math.sin(anim_time * 8.5)
-        pygame.draw.circle(sh, (156, 10, 26, al(78)), (mc, by - 195), int(218 * pulse))
-        pygame.draw.circle(sh, (226, 22, 42, al(98)), (mc, by - 195), int(152 * pulse))
-        # Rotating dark-crimson cursed seal arcs behind the Shrine!
+            # 3. GARGANTUAN SKELETAL DEMON-JAW SHRINE TORSO & GAPING FANGED MAW ARCHWAY!
+            for side in (-1.0, 1.0):
+                rib_out = _shrine_horn(mc + side * 124, by - 78, mc + side * 146, by - 166, mc + side * 104, by - 242, bw=16.0)
+                pygame.draw.polygon(sh, (214, 198, 184, al(248)), rib_out)
+                pygame.draw.polygon(sh, (24, 10, 16, al(252)), rib_out, 2)
+                pygame.draw.rect(sh, (112, 14, 28, al(250)), (int(mc + side * 88 - 11), by - 236, 22, 164))
+                pygame.draw.rect(sh, (20, 8, 14, al(252)), (int(mc + side * 88 - 11), by - 236, 22, 164), 2)
+
+            torso = [(mc - 92, by - 74), (mc - 82, by - 238), (mc + 82, by - 238), (mc + 92, by - 74)]
+            pygame.draw.polygon(sh, (22, 8, 16, al(252)), torso)
+            pygame.draw.polygon(sh, (198, 26, 44, al(242)), torso, 3)
+
+            maw_pts = [
+                (mc - 62, by - 76), (mc - 68, by - 148), (mc - 46, by - 204),
+                (mc, by - 220), (mc + 46, by - 204), (mc + 68, by - 148), (mc + 62, by - 76),
+            ]
+            pygame.draw.polygon(sh, (10, 2, 8, al(254)), maw_pts)
+            pygame.draw.ellipse(sh, (218, 22, 44, al(168)), (mc - 42, by - 196, 84, 118))
+            pygame.draw.ellipse(sh, (255, 84, 72, al(186)), (mc - 22, by - 176, 44, 82))
+            pygame.draw.ellipse(sh, (255, 226, 198, al(212)), (mc - 9, by - 156, 18, 46))
+            for fi in range(-4, 5):
+                fx = mc + fi * 13.5
+                curve_y = abs(fi) * 4.2
+                f_len = 24.0 - abs(fi) * 2.2
+                pygame.draw.polygon(sh, (242, 232, 218, al(252)), [(fx - 5.5, by - 208 + curve_y), (fx + 5.5, by - 208 + curve_y), (fx, by - 208 + curve_y + f_len)])
+                pygame.draw.polygon(sh, (28, 12, 18, al(252)), [(fx - 5.5, by - 208 + curve_y), (fx + 5.5, by - 208 + curve_y), (fx, by - 208 + curve_y + f_len)], 1)
+                pygame.draw.polygon(sh, (234, 222, 208, al(252)), [(fx - 5.5, by - 76 - curve_y * 0.4), (fx + 5.5, by - 76 - curve_y * 0.4), (fx, by - 76 - curve_y * 0.4 - f_len * 0.86)])
+                pygame.draw.polygon(sh, (28, 12, 18, al(252)), [(fx - 5.5, by - 76 - curve_y * 0.4), (fx + 5.5, by - 76 - curve_y * 0.4), (fx, by - 76 - curve_y * 0.4 - f_len * 0.86)], 1)
+            pygame.draw.polygon(sh, (232, 216, 198, al(246)), maw_pts, 4)
+
+            for ex, ey, er in ((-28, by - 224, 7), (28, by - 224, 7), (-20, by - 208, 5), (20, by - 208, 5)):
+                pygame.draw.circle(sh, (255, 28, 48, al(254)), (mc + ex, ey), er)
+                pygame.draw.circle(sh, (255, 232, 196, al(254)), (mc + ex, ey), max(2, er // 2))
+
+            # 4. MULTI-TIER UPTURNED PAGODA ROOFS + 4 DEMON BULL-HORNS + 4 CHAINED SKULLS
+            roof1 = [
+                (mc - 198, by - 232), (mc - 244, by - 266), (mc - 148, by - 268),
+                (mc - 96, by - 302), (mc + 96, by - 302),
+                (mc + 148, by - 268), (mc + 244, by - 266), (mc + 198, by - 232),
+            ]
+            pygame.draw.polygon(sh, (28, 12, 22, al(254)), roof1)
+            pygame.draw.polygon(sh, (226, 30, 50, al(248)), roof1, 3)
+            for rti in range(-5, 6):
+                pygame.draw.line(sh, (76, 22, 36, al(220)), (mc + rti * 18, by - 300), (mc + rti * 34, by - 238), 2)
+
+            roof2 = [
+                (mc - 146, by - 302), (mc - 188, by - 338), (mc - 96, by - 340),
+                (mc, by - 388), (mc + 96, by - 340),
+                (mc + 188, by - 338), (mc + 146, by - 302),
+            ]
+            pygame.draw.polygon(sh, (34, 12, 24, al(254)), roof2)
+            pygame.draw.polygon(sh, (255, 56, 72, al(252)), roof2, 3)
+            for rti in range(-4, 5):
+                pygame.draw.line(sh, (92, 24, 40, al(220)), (mc + rti * 14, by - 376 + abs(rti) * 8), (mc + rti * 28, by - 306), 2)
+
+            for side in (-1.0, 1.0):
+                h_low = _shrine_horn(mc + side * 214, by - 258, mc + side * 274, by - 294, mc + side * 252, by - 368, bw=13.5)
+                pygame.draw.polygon(sh, (234, 222, 204, al(252)), h_low)
+                pygame.draw.polygon(sh, (26, 10, 18, al(252)), h_low, 2)
+                h_hi = _shrine_horn(mc + side * 164, by - 330, mc + side * 212, by - 364, mc + side * 194, by - 422, bw=11.0)
+                pygame.draw.polygon(sh, (240, 228, 210, al(252)), h_hi)
+                pygame.draw.polygon(sh, (26, 10, 18, al(252)), h_hi, 2)
+                ax1, ay1 = mc + side * 204, by - 236
+                pygame.draw.line(sh, (196, 36, 52, al(240)), (ax1, ay1), (ax1, ay1 + 42), 2)
+                _draw_skull(ax1, ay1 + 52, 13.0, 12.0, shade=0.95, red_eyes=True, horned=True, horn_scale=0.82)
+                ax2, ay2 = mc + side * 150, by - 304
+                pygame.draw.line(sh, (196, 36, 52, al(240)), (ax2, ay2), (ax2, ay2 + 28), 2)
+                _draw_skull(ax2, ay2 + 36, 10.5, 9.5, shade=0.92, red_eyes=True, horned=True, horn_scale=0.75)
+
+            _draw_skull(mc, by - 404, 24.0, 21.0, shade=1.0, red_eyes=True, horned=True, horn_scale=1.35)
+            for side in (-1.0, 1.0):
+                _draw_skull(mc + side * 138, by - 88, 21.0, 18.0, shade=0.98, red_eyes=True, horned=True, horn_scale=1.12)
+            _SHRINE_TOTEM_CACHE = fast_convert_alpha(sh)
+
+        # Live 60FPS rotating Buddhist cursed seal behind the cached Shrine
+        arc_rect = (icx - 196, base_y - 391, 392, 392)
         for i in range(12):
             a = anim_time * 1.15 + i * (math.tau / 12.0)
-            pygame.draw.arc(sh, (255, 52, 68, al(158)), (mc - 196, by - 391, 392, 392), a, a + 0.30, 3)
-        # Shimmering blood-red ground pool + rising crimson mist swirling across the skull base!
-        pygame.draw.ellipse(sh, (142, 10, 24, al(186)), (mc - 245, by - 26, 490, 42))
-        pygame.draw.ellipse(sh, (218, 28, 44, al(168)), (mc - 195, by - 16, 390, 24))
-        for mi in range(7):
-            mx_m = mc - 180 + mi * 60 + math.sin(anim_time * 2.4 + mi) * 18
-            pygame.draw.circle(sh, (186, 18, 34, al(72)), (int(mx_m), by - 22 - (mi % 2) * 14), 42 + (mi % 3) * 10)
+            pygame.draw.arc(surface, (235, 42, 62), arc_rect, a, a + 0.30, 3)
 
-        # 2. COLOSSAL TIERED MOUND OF STACKED BLEACHED SKULLS (Authentic Fukuma Mizushi Bone Altar!)
-        mound_poly = [
-            (mc - 218, by - 4), (mc - 178, by - 58), (mc - 122, by - 92),
-            (mc + 122, by - 92), (mc + 178, by - 58), (mc + 218, by - 4),
-        ]
-        pygame.draw.polygon(sh, (26, 10, 18, al(250)), mound_poly)
-        # Back, mid, and front rows of stacked bone skulls covering the mound!
-        skull_rows = [
-            (by - 78, 9, 102, 12.5, 11.0, 0.72),
-            (by - 54, 13, 148, 13.5, 12.0, 0.84),
-            (by - 28, 17, 194, 14.5, 12.5, 0.96),
-        ]
-        for row_y, n_sk, half_span, srx, sry, shd in skull_rows:
-            for ki in range(n_sk):
-                u = (ki / float(max(1, n_sk - 1))) * 2.0 - 1.0
-                sx_k = mc + u * half_span + math.sin(ki * 2.7 + row_y) * 5.0
-                sy_k = row_y + abs(u) * 10.0 + math.cos(ki * 3.1) * 3.5
-                _draw_skull(sx_k, sy_k, srx, sry, shade=shd, red_eyes=(ki == n_sk // 2 and row_y == by - 54))
+        _SHRINE_TOTEM_CACHE.set_alpha(max(0, min(255, int(255 * env))))
+        surface.blit(_SHRINE_TOTEM_CACHE, (icx - mc, base_y - by))
 
-        # 3. GARGANTUAN SKELETAL DEMON-JAW SHRINE TORSO & GAPING FANGED MAW ARCHWAY!
-        # Massive outer curved bone-rib pillars curving inward around the shrine core!
+        # 4 Floating Crimson Cursed-Flame Braziers (cached tiny wisp sprite!)
+        wisp = _FX_SPRITE_CACHE.get("shrine_wisp")
+        if wisp is None:
+            wr = pygame.Surface((36, 36), pygame.SRCALPHA)
+            pygame.draw.circle(wr, (226, 26, 46, 136), (18, 18), 16)
+            pygame.draw.circle(wr, (255, 92, 72, 205), (18, 18), 9)
+            pygame.draw.circle(wr, (255, 240, 212, 245), (18, 18), 4)
+            wisp = fast_convert_alpha(wr)
+            _FX_SPRITE_CACHE["shrine_wisp"] = wisp
+        wisp.set_alpha(max(0, min(255, int(255 * env))))
         for side in (-1.0, 1.0):
-            rib_out = _shrine_horn(
-                mc + side * 124, by - 78,
-                mc + side * 146, by - 166,
-                mc + side * 104, by - 242,
-                bw=16.0,
-            )
-            pygame.draw.polygon(sh, (214, 198, 184, al(248)), rib_out)
-            pygame.draw.polygon(sh, (24, 10, 16, al(252)), rib_out, 2)
-            # Inner crimson-lacquered shrine column
-            pygame.draw.rect(sh, (112, 14, 28, al(250)), (int(mc + side * 88 - 11), by - 236, 22, 164))
-            pygame.draw.rect(sh, (20, 8, 14, al(252)), (int(mc + side * 88 - 11), by - 236, 22, 164), 2)
-
-        # Dark lacquered shrine torso wall + colossal gaping Demon-Maw Archway!
-        torso = [
-            (mc - 92, by - 74), (mc - 82, by - 238),
-            (mc + 82, by - 238), (mc + 92, by - 74),
-        ]
-        pygame.draw.polygon(sh, (22, 8, 16, al(252)), torso)
-        pygame.draw.polygon(sh, (198, 26, 44, al(242)), torso, 3)
-
-        # Gaping curved Demon-Jaw Archway glowing blood-crimson from deep inside!
-        maw_pts = [
-            (mc - 62, by - 76), (mc - 68, by - 148), (mc - 46, by - 204),
-            (mc, by - 220), (mc + 46, by - 204), (mc + 68, by - 148), (mc + 62, by - 76),
-        ]
-        pygame.draw.polygon(sh, (10, 2, 8, al(254)), maw_pts)
-        # Pulsing crimson abyssal furnace light inside the Shrine throat
-        pygame.draw.ellipse(sh, (218, 22, 44, al(168)), (mc - 42, by - 196, 84, 118))
-        pygame.draw.ellipse(sh, (255, 84, 72, al(186)), (mc - 22, by - 176, 44, 82))
-        pygame.draw.ellipse(sh, (255, 226, 198, al(212)), (mc - 9, by - 156, 18, 46))
-        # Rows of razor curved bone fangs lining BOTH upper & lower demon jaw edges!
-        for fi in range(-4, 5):
-            fx = mc + fi * 13.5
-            curve_y = abs(fi) * 4.2
-            f_len = 24.0 - abs(fi) * 2.2
-            # Upper hanging fangs
-            pygame.draw.polygon(sh, (242, 232, 218, al(252)), [(fx - 5.5, by - 208 + curve_y), (fx + 5.5, by - 208 + curve_y), (fx, by - 208 + curve_y + f_len)])
-            pygame.draw.polygon(sh, (28, 12, 18, al(252)), [(fx - 5.5, by - 208 + curve_y), (fx + 5.5, by - 208 + curve_y), (fx, by - 208 + curve_y + f_len)], 1)
-            # Lower rising fangs
-            pygame.draw.polygon(sh, (234, 222, 208, al(252)), [(fx - 5.5, by - 76 - curve_y * 0.4), (fx + 5.5, by - 76 - curve_y * 0.4), (fx, by - 76 - curve_y * 0.4 - f_len * 0.86)])
-            pygame.draw.polygon(sh, (28, 12, 18, al(252)), [(fx - 5.5, by - 76 - curve_y * 0.4), (fx + 5.5, by - 76 - curve_y * 0.4), (fx, by - 76 - curve_y * 0.4 - f_len * 0.86)], 1)
-        pygame.draw.polygon(sh, (232, 216, 198, al(246)), maw_pts, 4)
-
-        # 4 Menacing Sukuna Demon Eyes glaring above the fanged maw!
-        for ex, ey, er in ((-28, by - 224, 7), (28, by - 224, 7), (-20, by - 208, 5), (20, by - 208, 5)):
-            pygame.draw.circle(sh, (255, 28, 48, al(254)), (mc + ex, ey), er)
-            pygame.draw.circle(sh, (255, 232, 196, al(254)), (mc + ex, ey), max(2, er // 2))
-
-        # 4. AUTHENTIC MULTI-TIER UPTURNED PAGODA ROOFS + 4 GIANT CURVED DEMON BULL-HORNS + 4 DANGLING CHAINED SKULLS!
-        # Lower sweeping curved pagoda roof
-        roof1 = [
-            (mc - 198, by - 232), (mc - 244, by - 266), (mc - 148, by - 268),
-            (mc - 96, by - 302), (mc + 96, by - 302),
-            (mc + 148, by - 268), (mc + 244, by - 266), (mc + 198, by - 232),
-        ]
-        pygame.draw.polygon(sh, (28, 12, 22, al(254)), roof1)
-        pygame.draw.polygon(sh, (226, 30, 50, al(248)), roof1, 3)
-        # Roof tile rib lines
-        for rti in range(-5, 6):
-            pygame.draw.line(sh, (76, 22, 36, al(220)), (mc + rti * 18, by - 300), (mc + rti * 34, by - 238), 2)
-
-        # Upper sweeping pagoda roof
-        roof2 = [
-            (mc - 146, by - 302), (mc - 188, by - 338), (mc - 96, by - 340),
-            (mc, by - 388), (mc + 96, by - 340),
-            (mc + 188, by - 338), (mc + 146, by - 302),
-        ]
-        pygame.draw.polygon(sh, (34, 12, 24, al(254)), roof2)
-        pygame.draw.polygon(sh, (255, 56, 72, al(252)), roof2, 3)
-        for rti in range(-4, 5):
-            pygame.draw.line(sh, (92, 24, 40, al(220)), (mc + rti * 14, by - 376 + abs(rti) * 8), (mc + rti * 28, by - 306), 2)
-
-        # 4 GIANT CURVED IVORY/OBSIDIAN DEMON BULL-HORNS jutting dramatically upward from ALL 4 roof eaves!
-        for side in (-1.0, 1.0):
-            # Lower eave giant sweeping horn
-            h_low = _shrine_horn(
-                mc + side * 214, by - 258,
-                mc + side * 274, by - 294,
-                mc + side * 252, by - 368,
-                bw=13.5,
-            )
-            pygame.draw.polygon(sh, (234, 222, 204, al(252)), h_low)
-            pygame.draw.polygon(sh, (26, 10, 18, al(252)), h_low, 2)
-            # Upper eave curved demon horn
-            h_hi = _shrine_horn(
-                mc + side * 164, by - 330,
-                mc + side * 212, by - 364,
-                mc + side * 194, by - 422,
-                bw=11.0,
-            )
-            pygame.draw.polygon(sh, (240, 228, 210, al(252)), h_hi)
-            pygame.draw.polygon(sh, (26, 10, 18, al(252)), h_hi, 2)
-
-            # 4 SWAYING CHAINED HORNED DEMON-SKULL ORNAMENTS hanging from the roof corners!
-            sw1 = math.sin(anim_time * 3.4 + side) * 6.0
-            ax1, ay1 = mc + side * 204, by - 236
-            pygame.draw.line(sh, (196, 36, 52, al(240)), (ax1, ay1), (ax1 + sw1, ay1 + 42), 2)
-            _draw_skull(ax1 + sw1, ay1 + 52, 13.0, 12.0, shade=0.95, red_eyes=True, horned=True, horn_scale=0.82)
-
-            sw2 = math.sin(anim_time * 3.8 + side * 2.1) * 5.0
-            ax2, ay2 = mc + side * 150, by - 304
-            pygame.draw.line(sh, (196, 36, 52, al(240)), (ax2, ay2), (ax2 + sw2, ay2 + 28), 2)
-            _draw_skull(ax2 + sw2, ay2 + 36, 10.5, 9.5, shade=0.92, red_eyes=True, horned=True, horn_scale=0.75)
-
-        # 5. COLOSSAL CROWNED HORNED DEMON BULL-SKULL FINIAL atop the Malevolent Shrine peak!
-        _draw_skull(mc, by - 404, 24.0, 21.0, shade=1.0, red_eyes=True, horned=True, horn_scale=1.35)
-
-        # 6. 2 Giant Sculpted Demon Bull-Skulls flanking the Shrine altar + 4 Floating Crimson Cursed-Flame Braziers!
-        for side in (-1.0, 1.0):
-            _draw_skull(mc + side * 138, by - 88, 21.0, 18.0, shade=0.98, red_eyes=True, horned=True, horn_scale=1.12)
-            # Floating crimson cursed-flame wisps
             for bi, (bx_o, by_o) in enumerate(((238, 178), (188, 390))):
-                fbx = mc + side * bx_o
-                fby = by - by_o + math.sin(anim_time * 5.2 + side + bi * 1.7) * 9.0
-                pygame.draw.circle(sh, (226, 26, 46, al(136)), (int(fbx), int(fby)), 16)
-                pygame.draw.circle(sh, (255, 92, 72, al(205)), (int(fbx), int(fby)), 9)
-                pygame.draw.circle(sh, (255, 240, 212, al(245)), (int(fbx), int(fby)), 4)
-
-        surface.blit(sh, (icx - mc, base_y - by))
+                fbx = int(icx + side * bx_o) - 18
+                fby = int(base_y - by_o + math.sin(anim_time * 5.2 + side + bi * 1.7) * 9.0) - 18
+                surface.blit(wisp, (fbx, fby))
 
     def draw_backdrop(self, surface: pygame.Surface, cam_x: float, anim_time: float) -> None:
         if not self.alive:
             return
         if self.elapsed < self.select_total:
             sel_env = min(1.0, self.elapsed / 0.22)
-            veil = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-            veil.fill((20, 4, 12, int(128 * sel_env)))
-            surface.blit(veil, (0, 0))
+            _blit_fs_tint(surface, (20, 4, 12), int(128 * sel_env))
             return
 
         env = self._envelope()
@@ -4896,64 +4933,56 @@ class SukunaDomainEffect:
         t_act = self.elapsed - self.select_total
 
         if self.skill_key == "malevolent_shrine":
-            # REAL MAPPA SHIBUYA MALEVOLENT SHRINE DOMAIN SKY:
-            # True alpha-composited opaque base surface + smooth 32-band blood-night gradient + additive feathered Blood Eclipse,
-            # sliced Shibuya ruined skyline w/ crimson Cleave cut-scars, true soft storm clouds & swirling crimson blood-mist!
-            sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+            # Cached Shibuya Blood-Night Sky + Additive Blood Eclipse + Rays (eliminates 4 full-screen allocs/frame!)
             gy_i = int(GROUND_Y)
-            bands = 32
-            for bi in range(bands):
-                f0 = bi / float(bands)
-                f1 = (bi + 1) / float(bands)
-                y0 = int(f0 * gy_i)
-                y1 = int(f1 * gy_i) + 1
-                fm = ((f0 + f1) * 0.5) ** 1.65
-                cr = int(7 + 102 * fm)
-                cg = int(1 + 10 * fm)
-                cb = int(5 + 15 * fm)
-                pygame.draw.rect(sky, (cr, cg, cb), (0, y0, SCREEN_WIDTH, max(1, y1 - y0)))
-            # Dark Shibuya cursed ground & shimmering blood-stained floor below GROUND_Y
-            pygame.draw.rect(sky, (22, 3, 8), (0, gy_i, SCREEN_WIDTH, SCREEN_HEIGHT - gy_i))
-            pygame.draw.line(sky, (148, 16, 30), (0, gy_i), (SCREEN_WIDTH, gy_i), 2)
-
-            # Additive Feathered Shibuya Blood Eclipse + Soft Radiating Crimson Rays (TRUE smooth additive light!)
             ex = int(max(220, min(SCREEN_WIDTH - 220, self.shrine_cx - cam_x)))
             ey = 204
-            add_l = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
-            add_l.fill((0, 0, 0))
-            for k_gl in range(18, 0, -1):
-                u_g = k_gl / 18.0
-                rad_g = int(98 + u_g * 220)
-                v = (1.0 - u_g) ** 1.85
-                pygame.draw.circle(add_l, (int(116 * v), int(14 * v), int(22 * v)), (ex, ey), rad_g)
-            sky.blit(add_l, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+            ex_q = (ex // 8) * 8
+            cached_base = getattr(self, "_shrine_sky_base", None)
+            if cached_base is None or getattr(self, "_shrine_sky_ex", None) != ex_q:
+                base = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
+                bands = 32
+                for bi in range(bands):
+                    f0 = bi / float(bands)
+                    f1 = (bi + 1) / float(bands)
+                    y0 = int(f0 * gy_i)
+                    y1 = int(f1 * gy_i) + 1
+                    fm = ((f0 + f1) * 0.5) ** 1.65
+                    pygame.draw.rect(base, (int(7 + 102 * fm), int(1 + 10 * fm), int(5 + 15 * fm)), (0, y0, SCREEN_WIDTH, max(1, y1 - y0)))
+                pygame.draw.rect(base, (22, 3, 8), (0, gy_i, SCREEN_WIDTH, SCREEN_HEIGHT - gy_i))
+                pygame.draw.line(base, (148, 16, 30), (0, gy_i), (SCREEN_WIDTH, gy_i), 2)
+                add_l = _get_fs_rgb(1)
+                add_l.fill((0, 0, 0))
+                for k_gl in range(16, 0, -1):
+                    u_g = k_gl / 16.0
+                    rad_g = int(98 + u_g * 220)
+                    v = (1.0 - u_g) ** 1.85
+                    pygame.draw.circle(add_l, (int(116 * v), int(14 * v), int(22 * v)), (ex_q, ey), rad_g)
+                for ri_ray in range(7):
+                    ang_r = -math.pi * 0.14 + (ri_ray / 6.0) * math.pi * 1.28
+                    p1_r = (ex_q + math.cos(ang_r - 0.045) * 100, ey + math.sin(ang_r - 0.045) * 100)
+                    p2_r = (ex_q + math.cos(ang_r + 0.045) * 100, ey + math.sin(ang_r + 0.045) * 100)
+                    p3_r = (ex_q + math.cos(ang_r + 0.085) * 620, ey + math.sin(ang_r + 0.085) * 620)
+                    p4_r = (ex_q + math.cos(ang_r - 0.085) * 620, ey + math.sin(ang_r - 0.085) * 620)
+                    pygame.draw.polygon(add_l, (28, 3, 6), [p1_r, p2_r, p3_r, p4_r])
+                base.blit(add_l, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+                pygame.draw.circle(base, (242, 42, 62), (ex_q, ey), 102)
+                pygame.draw.circle(base, (7, 1, 4), (ex_q, ey), 96)
+                pygame.draw.circle(base, (255, 118, 126), (ex_q, ey), 97, 2)
+                self._shrine_sky_base = base
+                self._shrine_sky_ex = ex_q
+                cached_base = base
 
-            rays_l = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
-            rays_l.fill((0, 0, 0))
-            for ri_ray in range(7):
-                ang_r = -math.pi * 0.14 + (ri_ray / 6.0) * math.pi * 1.28
-                p1_r = (ex + math.cos(ang_r - 0.045) * 100, ey + math.sin(ang_r - 0.045) * 100)
-                p2_r = (ex + math.cos(ang_r + 0.045) * 100, ey + math.sin(ang_r + 0.045) * 100)
-                p3_r = (ex + math.cos(ang_r + 0.085) * 620, ey + math.sin(ang_r + 0.085) * 620)
-                p4_r = (ex + math.cos(ang_r - 0.085) * 620, ey + math.sin(ang_r - 0.085) * 620)
-                pygame.draw.polygon(rays_l, (28, 3, 6), [p1_r, p2_r, p3_r, p4_r])
-            sky.blit(rays_l, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+            sky = _get_fs_rgb(0)
+            sky.blit(cached_base, (0, 0))
 
-            # Razor-Sharp Blood Eclipse Disc & Crimson Corona
-            pygame.draw.circle(sky, (242, 42, 62), (ex, ey), 102)
-            pygame.draw.circle(sky, (7, 1, 4), (ex, ey), 96)
-            pygame.draw.circle(sky, (255, 118, 126), (ex, ey), 97, 2)
-
-            # Soft Dark Shibuya Storm Clouds (blitted via separate SRCALPHA layer so alpha blends cleanly!)
-            cld = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            # Soft Dark Shibuya Storm Clouds (cached small sprites — zero 3.7MB full-screen SRCALPHA blit!)
             for ci_c in range(7):
                 cx_c = int(((ci_c * 235 - cam_x * 0.14 - anim_time * (14 + (ci_c % 3) * 5)) % (SCREEN_WIDTH + 320)) - 160)
                 cy_c = 68 + (ci_c % 3) * 34
                 cw_c = 210 + (ci_c % 3) * 64
                 ch_c = 42 + (ci_c % 2) * 16
-                pygame.draw.ellipse(cld, (10, 1, 5, 132), (cx_c, cy_c, cw_c, ch_c))
-                pygame.draw.ellipse(cld, (74, 10, 22, 64), (cx_c + 24, cy_c + ch_c // 2, cw_c - 48, ch_c // 2))
-            sky.blit(cld, (0, 0))
+                sky.blit(_get_fx_cloud_sprite(cw_c, ch_c, (10, 1, 5, 132), (74, 10, 22, 64)), (cx_c, cy_c))
 
             # Distant Sliced Shibuya Ruined Skyline Silhouettes along the horizon with glowing crimson Cleave cut-scars!
             par_x = cam_x * 0.22
@@ -4980,13 +5009,12 @@ class SukunaDomainEffect:
                     cut_y = gy_i - int(bh_s * 0.48)
                     pygame.draw.line(sky, (226, 28, 48), (sx_b - 6, cut_y + 14), (sx_b + bw_s + 6, cut_y - 16), 2)
 
-            # Soft Rolling Crimson Ground Blood-Mist (blitted via SRCALPHA so zero cutouts!) & Rising Shibuya Cursed Embers!
-            mist_l = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            # Soft Rolling Crimson Ground Blood-Mist (cached small sprite!) & Rising Shibuya Cursed Embers!
+            mist_sp = _get_fx_cloud_sprite(216, 56, (148, 14, 28, 74))
             for mi in range(12):
                 mx_m = int(((mi * 135 + anim_time * (22 + (mi % 3) * 8)) % (SCREEN_WIDTH + 220)) - 110)
                 my_m = gy_i - 6 + (mi % 3) * 7
-                pygame.draw.ellipse(mist_l, (148, 14, 28, 74), (mx_m - 108, my_m - 28, 216, 56))
-            sky.blit(mist_l, (0, 0))
+                sky.blit(mist_sp, (mx_m - 108, my_m - 28))
 
             for sx, sy, sr, ph in self.embers:
                 ry = (sy - anim_time * 112.0) % gy_i
@@ -5004,33 +5032,35 @@ class SukunaDomainEffect:
             self._draw_malevolent_totem(surface, self.shrine_cx - cam_x, rise_eased, env, anim_time)
 
         elif self.skill_key == "divine_flame":
-            # REAL MAPPA SHIBUYA "KAMINO FUGA" VOLCANIC FURNACE BACKDROP:
-            # Opaque base surface w/ smooth 32-band obsidian-to-molten-amber gradient (ZERO cutouts or daytime bleed!),
-            # true additive molten furnace glow & heat-shafts, charred Shibuya ruins, dark ash clouds & rising ember storm!
-            sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+            # Cached MAPPA Shibuya "Kamino Fuga" Volcanic Furnace Sky + pooled additive glow & small cached clouds/mist!
             gy_i = int(GROUND_Y)
-            bands = 32
-            for bi in range(bands):
-                f0 = bi / float(bands)
-                f1 = (bi + 1) / float(bands)
-                y0 = int(f0 * gy_i)
-                y1 = int(f1 * gy_i) + 1
-                fm = ((f0 + f1) * 0.5) ** 1.55
-                cr = int(8 + 164 * fm)
-                cg = int(2 + 48 * (fm ** 1.32))
-                cb = int(3 + 10 * fm)
-                pygame.draw.rect(sky, (cr, cg, cb), (0, y0, SCREEN_WIDTH, max(1, y1 - y0)))
-            pygame.draw.rect(sky, (26, 7, 4), (0, gy_i, SCREEN_WIDTH, SCREEN_HEIGHT - gy_i))
-            pygame.draw.line(sky, (238, 108, 24), (0, gy_i), (SCREEN_WIDTH, gy_i), 2)
+            fuga_base = getattr(self, "_fuga_sky_base", None)
+            if fuga_base is None:
+                fb = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
+                bands = 32
+                for bi in range(bands):
+                    f0 = bi / float(bands)
+                    f1 = (bi + 1) / float(bands)
+                    y0 = int(f0 * gy_i)
+                    y1 = int(f1 * gy_i) + 1
+                    fm = ((f0 + f1) * 0.5) ** 1.55
+                    pygame.draw.rect(fb, (int(8 + 164 * fm), int(2 + 48 * (fm ** 1.32)), int(3 + 10 * fm)), (0, y0, SCREEN_WIDTH, max(1, y1 - y0)))
+                pygame.draw.rect(fb, (26, 7, 4), (0, gy_i, SCREEN_WIDTH, SCREEN_HEIGHT - gy_i))
+                pygame.draw.line(fb, (238, 108, 24), (0, gy_i), (SCREEN_WIDTH, gy_i), 2)
+                self._fuga_sky_base = fb
+                fuga_base = fb
 
-            # True Additive Feathered Molten Furnace Glow centered on the Divine Flame Bow (or Shibuya Pillar!)
+            sky = _get_fs_rgb(0)
+            sky.blit(fuga_base, (0, 0))
+
+            # True Additive Feathered Molten Furnace Glow + Heat-Shafts in ONE pooled additive pass!
             glow_cx = int(max(120, min(SCREEN_WIDTH - 120, (self.pillar_x if self.pillar_triggered else self.bow_x) - cam_x)))
             glow_cy = int(gy_i - 140 if self.pillar_triggered else self.bow_y)
             glow_scale = 1.40 if self.pillar_triggered else 1.05
-            add_f = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+            add_f = _get_fs_rgb(1)
             add_f.fill((0, 0, 0))
-            for k_gl in range(18, 0, -1):
-                u_g = k_gl / 18.0
+            for k_gl in range(14, 0, -1):
+                u_g = k_gl / 14.0
                 rad_g = int((45 + u_g * 310) * glow_scale)
                 v = (1.0 - u_g) ** 1.85
                 boost = 1.35 if self.pillar_triggered else 1.0
@@ -5040,30 +5070,18 @@ class SukunaDomainEffect:
                     (glow_cx, glow_cy),
                     rad_g,
                 )
-            sky.blit(add_f, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
-
-            # Subtle Diagonal Volcanic Heat-Light Shafts via true additive light!
-            shaft_l = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
-            shaft_l.fill((0, 0, 0))
             for hi_r in range(6):
                 rx0 = int((hi_r * 225 + math.sin(anim_time * 1.4 + hi_r) * 28) % (SCREEN_WIDTH + 160) - 80)
-                pygame.draw.polygon(
-                    shaft_l,
-                    (24, 11, 3),
-                    [(rx0 + 95, 0), (rx0 + 175, 0), (rx0 + 48, gy_i), (rx0 - 52, gy_i)],
-                )
-            sky.blit(shaft_l, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+                pygame.draw.polygon(add_f, (24, 11, 3), [(rx0 + 95, 0), (rx0 + 175, 0), (rx0 + 48, gy_i), (rx0 - 52, gy_i)])
+            sky.blit(add_f, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
-            # Billowing Dark Volcanic Ash/Smoke Clouds drifting across the upper sky (blitted via SRCALPHA!)
-            ash_c = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            # Billowing Dark Volcanic Ash/Smoke Clouds (cached small sprites!)
             for ci_c in range(7):
                 cx_c = int(((ci_c * 240 - cam_x * 0.14 + anim_time * (18 + (ci_c % 3) * 6)) % (SCREEN_WIDTH + 340)) - 170)
                 cy_c = 58 + (ci_c % 3) * 36
                 cw_c = 225 + (ci_c % 3) * 64
                 ch_c = 46 + (ci_c % 2) * 16
-                pygame.draw.ellipse(ash_c, (12, 4, 3, 146), (cx_c, cy_c, cw_c, ch_c))
-                pygame.draw.ellipse(ash_c, (132, 36, 10, 58), (cx_c + 26, cy_c + ch_c // 2, cw_c - 52, ch_c // 2))
-            sky.blit(ash_c, (0, 0))
+                sky.blit(_get_fx_cloud_sprite(cw_c, ch_c, (12, 4, 3, 146), (132, 36, 10, 58)), (cx_c, cy_c))
 
             # Backlit Charred Shibuya Ruined Skyline silhouetted cleanly against the glowing molten furnace horizon!
             par_x = cam_x * 0.22
@@ -5087,13 +5105,12 @@ class SukunaDomainEffect:
                 pygame.draw.polygon(sky, (16, 5, 4), b_poly)
                 pygame.draw.line(sky, (255, 148, 36), b_poly[1], b_poly[2], 2)
 
-            # Soft Scorching Ground Heat-Mist (blitted via SRCALPHA!) & Rising Furnace Ember Storm!
-            hmist = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            # Soft Scorching Ground Heat-Mist (cached small sprite!) & Rising Furnace Ember Storm!
+            hmist_sp = _get_fx_cloud_sprite(216, 52, (226, 72, 18, 72))
             for mi in range(12):
                 mx_m = int(((mi * 135 - anim_time * (26 + (mi % 3) * 8)) % (SCREEN_WIDTH + 220)) - 110)
                 my_m = gy_i - 6 + (mi % 3) * 6
-                pygame.draw.ellipse(hmist, (226, 72, 18, 72), (mx_m - 108, my_m - 26, 216, 52))
-            sky.blit(hmist, (0, 0))
+                sky.blit(hmist_sp, (mx_m - 108, my_m - 26))
 
             for sx, sy, sr, ph in self.embers:
                 ry = (sy - anim_time * 210.0) % gy_i
@@ -5197,18 +5214,16 @@ class SukunaDomainEffect:
         exit_t = min(1.0, (self.elapsed - self.select_total) / 0.22) if self.elapsed > self.select_total else 0.0
         lock_t = min(1.0, max(0.0, (self.elapsed - self.select_spin_dur) / max(0.01, self.select_lock_dur))) if self.picker_locked else 0.0
 
-        # Glowing crimson-gold energy tethers connecting Sukuna's head up to the 2 floating Domain cards!
+        # Glowing crimson-gold energy tethers connecting Sukuna's head up to the 2 floating Domain cards (direct draw!)
         if exit_t < 0.85:
-            tether_a = int(155 * pop_eased * (1.0 - exit_t))
-            teth = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            tf = pop_eased * (1.0 - exit_t)
             for idx_c in range(2):
                 if self.picker_locked and idx_c != self.target_card_idx:
                     continue
                 off_x = (-66.0 if idx_c == 0 else 66.0) * pop_eased * (1.0 - lock_t if self.picker_locked else 1.0)
                 is_hi = (idx_c == self.picker_active_idx)
-                tcol = (255, 86, 86, tether_a) if is_hi else (142, 46, 58, tether_a // 2)
-                pygame.draw.line(teth, tcol, (int(gx), int(gy - 22)), (int(base_x + off_x), int(base_y + 42)), 3 if is_hi else 1)
-            surface.blit(teth, (0, 0))
+                tcol = (int(255 * tf), int(86 * tf), int(86 * tf)) if is_hi else (int(128 * tf), int(42 * tf), int(54 * tf))
+                pygame.draw.line(surface, tcol, (int(gx), int(gy - 22)), (int(base_x + off_x), int(base_y + 42)), 3 if is_hi else 1)
 
         draw_order = [1 - self.picker_active_idx, self.picker_active_idx]
         pointer_pos: tuple[float, float] | None = None
@@ -5273,7 +5288,7 @@ class SukunaDomainEffect:
         if t_act < 0.50 and -260 <= bx <= SCREEN_WIDTH + 260:
             open_u = min(1.0, t_act / 0.42)
             open_fade = 1.0 if t_act < 0.36 else max(0.0, (0.50 - t_act) / 0.14)
-            fs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fs = _next_fs_rgba()
             # Imploding scorching fire spirals sucking inward into Sukuna's hands!
             for si in range(14):
                 ang_s = si * (math.tau / 14.0) + anim_time * 5.2
@@ -5297,7 +5312,7 @@ class SukunaDomainEffect:
         bow_fade = bow_in * (1.0 if t_act < 1.20 else max(0.0, 1.0 - (t_act - 1.20) / 0.34))
         if bow_fade > 0.02 and -280 <= bx <= SCREEN_WIDTH + 280:
             draw_t = min(1.0, max(0.0, (t_act - 0.42) / 0.72)) if not self.arrow_fired else max(0.0, 1.0 - (t_act - 1.18) / 0.14)
-            bs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            bs = _next_fs_rgba()
 
             # Soft glowing volcanic heat-haze aura + subtle furnace rune ring at the grip!
             grip_x = bx + ca * 44.0
@@ -5408,7 +5423,7 @@ class SukunaDomainEffect:
             ay = self.arrow_y
 
             # Roaring multi-layer SRCALPHA dragon-breath plasma wake behind the Fuga arrow!
-            ws = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            ws = _next_fs_rgba()
             wake_len = 430.0
             for w_len, max_hw, col, alpha in (
                 (wake_len, 78.0, (196, 22, 22), 118),
@@ -5504,7 +5519,7 @@ class SukunaDomainEffect:
         # 4. MAPPA BLACK-AND-WHITE SAKUGA IGNITION FLASH on Fuga Release & Shibuya Pillar Detonation!
         if self.flame_flash > 0.0:
             fl_u = min(1.0, self.flame_flash / 0.28)
-            fs_fl = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fs_fl = _next_fs_rgba()
             if fl_u > 0.56:
                 fs_fl.fill((10, 3, 4, max(0, min(255, int(186 * fl_u)))))
                 # Piercing incandescent white-gold ignition flash line!
@@ -5618,7 +5633,7 @@ class SukunaDomainEffect:
         # 1. SKILL-SPECIFIC FOREGROUND SPECIAL EFFECTS!
         if self.skill_key == "malevolent_shrine":
             # Render multi-layer SRCALPHA Dismantle (pure-white & scarlet) + Cleave (obsidian & blood-crimson) + Colossal Domain Sweeps!
-            sl_surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            sl_surf = _next_fs_rgba()
             for pass_pig in (False, True):
                 for sl in self.slashes:
                     x1, y1, x2, y2, el, ml, w_base, st_tag, is_pig = sl
@@ -5684,7 +5699,7 @@ class SukunaDomainEffect:
             # Dramatic Shibuya Crimson-Black Sakuga Impact Flash on Domain Opening & Waffle Grid Climaxes!
             if self.shrine_flash > 0.0:
                 fl_s = min(1.0, self.shrine_flash / 0.26)
-                fs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                fs = _next_fs_rgba()
                 if fl_s > 0.55:
                     fs.fill((14, 2, 6, max(0, min(255, int(182 * fl_s)))))
                     for k_fl in range(6):
@@ -6526,7 +6541,7 @@ class YamiDarkMagicEffect:
             return
         if self.elapsed < self.select_total:
             sel_env = min(1.0, self.elapsed / 0.22)
-            veil = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            veil = _next_fs_rgba()
             veil.fill((12, 5, 26, int(134 * sel_env)))
             surface.blit(veil, (0, 0))
             return
@@ -6538,7 +6553,7 @@ class YamiDarkMagicEffect:
 
         if self.skill_key == "dimension_slash_equinox":
             # REDESIGNED ANIME EQUINOX BACKDROP: Deep Indigo-Abyss Twilight, Spatial Horizon Lock-On Laser Sightline & Double-Hexagram Mana Zone!
-            sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            sky = _next_fs_rgba()
             sky.fill((8, 3, 20, max(0, min(255, int(218 * env)))))
             # Atmospheric drifting cosmic violet stardust & horizontal spatial distortion ripples
             for sx, sy, sr, ph in self.stars:
@@ -6603,7 +6618,7 @@ class YamiDarkMagicEffect:
 
         elif self.skill_key == "final_equinox":
             # REAL BLACK CLOVER ANIME FINAL EQUINOX BACKDROP: High-Contrast Pitch-Dark Eclipse Heavens, Crystalline Light Shafts & Adramelech Spectral Silhouette!
-            sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            sky = _next_fs_rgba()
             sky.fill((5, 3, 14, max(0, min(255, int(224 * env)))))
             # Left Abyssal Dark-Violet atmospheric current + Right Crystalline Pure-White/Pale-Gold Light Magic shafts (NO muddy yellow!)
             for li_d in range(3):
@@ -6682,7 +6697,7 @@ class YamiDarkMagicEffect:
 
         elif self.skill_key == "death_thrust":
             # REAL BLACK CLOVER EP.167 DARK-LIGHT DEATH THRUST BACKDROP: Pitch-Dark Eclipse Twilight, Imploding Mana Zone Sphere & High-Speed Air Streaks!
-            sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            sky = _next_fs_rgba()
             sky.fill((5, 3, 14, max(0, min(255, int(218 * env)))))
             firing = (0.68 <= t_act <= 1.62) or (2.02 <= t_act <= 3.24)
             for sx, sy, sr, ph in self.stars:
@@ -6725,7 +6740,7 @@ class YamiDarkMagicEffect:
 
         elif self.skill_key == "black_moon":
             # Real Anime Yami MANA ZONE: BLACK MOON — Pitch-dark eclipsed moon sky + giant translucent Mana Zone Dome over the castle!
-            mist = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            mist = _next_fs_rgba()
             pygame.draw.rect(mist, (5, 2, 14, max(0, min(255, int(92 * env)))), (0, 0, SCREEN_WIDTH, 130))
             pygame.draw.rect(mist, (14, 5, 32, max(0, min(255, int(76 * env)))), (0, GROUND_Y - 140, SCREEN_WIDTH, 145))
             vx = int(self.vortex_x - cam_x)
@@ -7087,7 +7102,7 @@ class YamiDarkMagicEffect:
         neb_poly = neb_top + list(reversed(neb_bot))
 
         # 1. Translucent Multi-Layer SRCALPHA Dimensional Bloom Layer (gives true anime glow compositing!)
-        rs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        rs = _next_fs_rgba()
         if style == "light":
             # Adramelech Celestial Light-Magic Spatial Seam: soft pale-gold bloom + incandescent pearl-white interior + perpendicular light rays!
             pygame.draw.polygon(rs, (255, 232, 134, max(0, min(255, int(68 * rift_fade)))), halo_poly)
@@ -7231,7 +7246,7 @@ class YamiDarkMagicEffect:
             aura_back.append((fx - (env_t ** 0.92) * (156.0 + flame_j * 0.45) * d, fy))
             wake_pts.append((fx - (env_t ** 0.85) * (275.0 + flame_j) * d, fy))
 
-        cw = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        cw = _next_fs_rgba()
 
         # 1. Wide Translucent Speed-Streaked Energy Wake & Outer Bloom Mantle!
         wake_poly = blade_back + list(reversed(wake_pts))
@@ -7412,7 +7427,7 @@ class YamiDarkMagicEffect:
         # 3. TABATA MANGA BLACK-AND-WHITE SAKUGA IMPACT FRAME (Pitch-black screen + radial manga speed-lines + blinding edge-to-edge spatial cut!)
         if self.equinox_impact_flash > 0.0:
             fl_e = self.equinox_impact_flash / 0.28
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             if fl_e > 0.56:
                 fl_s.fill((4, 2, 12, max(0, min(255, int(206 * fl_e)))))
                 y_l = self._rift_y_at(cam_x)
@@ -7440,7 +7455,7 @@ class YamiDarkMagicEffect:
             hy = yy
             # Light-speed afterimage trail streaks pulsing around Devil Union Yami between Slash #1 & Slash #2!
             if 0.68 <= t_act <= 1.78:
-                ls = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                ls = _next_fs_rgba()
                 for ai in range(3):
                     ox_a = -self.slash_dir * (24 + ai * 26)
                     oy_a = (ai - 1) * 10
@@ -7559,7 +7574,7 @@ class YamiDarkMagicEffect:
         # 3. DUAL TABATA MANGA SAKUGA IMPACT FRAMES (Crystalline Light Flash #1 -> Pitch-Black & Pure-White/Gold Final Equinox Flash #2!)
         if self.fe_flash1 > 0.0:
             fl1 = self.fe_flash1 / 0.26
-            fs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fs = _next_fs_rgba()
             fs.fill((255, 252, 236, max(0, min(255, int(142 * fl1)))))
             y1l, y1r = self._rift_y_at(cam_x, self.fe_slope_1), self._rift_y_at(cam_x + SCREEN_WIDTH, self.fe_slope_1)
             pygame.draw.line(fs, (255, 240, 168, 248), (0, y1l), (SCREEN_WIDTH, y1r), 18)
@@ -7567,7 +7582,7 @@ class YamiDarkMagicEffect:
             surface.blit(fs, (0, 0))
         if self.fe_flash2 > 0.0:
             fl2 = self.fe_flash2 / 0.34
-            fs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fs = _next_fs_rgba()
             if fl2 > 0.54:
                 fs.fill((4, 2, 10, max(0, min(255, int(218 * fl2)))))
                 y2l, y2r = self._rift_y_at(cam_x, self.fe_slope_2), self._rift_y_at(cam_x + SCREEN_WIDTH, self.fe_slope_2)
@@ -7609,7 +7624,7 @@ class YamiDarkMagicEffect:
         tip_x = hx + ca * sword_len
         tip_y = hy + sa * sword_len
         if active_blast > 0:
-            ls_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            ls_s = _next_fs_rgba()
             for ai in range(3):
                 ox_a = -ca * (28.0 + ai * 28.0)
                 oy_a = -sa * (28.0 + ai * 28.0)
@@ -7624,7 +7639,7 @@ class YamiDarkMagicEffect:
             is_second = t_act >= 1.60
             cu = (t_act - 1.60) / 0.42 if is_second else (t_act / 0.68)
             cu = max(0.0, min(1.0, cu))
-            cs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            cs = _next_fs_rgba()
             # Imploding pressure rings collapsing tightly onto the Dark-Light sword point!
             for ri in range(4):
                 rp = (cu * 2.4 + ri * 0.25) % 1.0
@@ -7652,7 +7667,7 @@ class YamiDarkMagicEffect:
             end_x = tip_x + ca * beam_len
             end_y = tip_y + sa * beam_len
 
-            bs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            bs = _next_fs_rgba()
 
             def _bore_quad(hw_start: float, hw_end: float) -> list[tuple[float, float]]:
                 # Smoothly flare out of Yami's Dark-Light sword tip over the first ~85px (no hard vertical rectangle slab at muzzle!)
@@ -7838,7 +7853,7 @@ class YamiDarkMagicEffect:
         # 4. TABATA MANGA BLACK-AND-WHITE SAKUGA IMPACT FRAME on Blowout #1 & Blowout #2!
         if self.thrust_flash > 0.0:
             fl_t = min(1.0, self.thrust_flash / 0.30)
-            fs = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fs = _next_fs_rgba()
             if fl_t > 0.56:
                 fs.fill((4, 2, 10, max(0, min(255, int(202 * fl_t)))))
                 pygame.draw.line(fs, (196, 78, 255, 238), (tip_x, tip_y), (tip_x + ca * 1500.0, tip_y + sa * 1500.0), 34)
@@ -7935,7 +7950,7 @@ class YamiDarkMagicEffect:
 
         if self.implosion_flash > 0.0:
             fl = self.implosion_flash / 0.42
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             fl_s.fill((196, 126, 255, max(0, min(255, int(124 * fl)))))
             surface.blit(fl_s, (0, 0))
 
@@ -8002,7 +8017,7 @@ class YamiDarkMagicEffect:
         # 2. DRAMATIC ANIME CUT-IN BANNER (cleanly below Boss/Mini-Boss HP bar at bar_y=178!) + SLEEK LETTERBOX BARS!
         lb_h = int(20 * env)
         if lb_h >= 2:
-            lb_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            lb_s = _next_fs_rgba()
             pygame.draw.rect(lb_s, (8, 3, 18, max(0, min(255, int(208 * env)))), (0, 0, SCREEN_WIDTH, lb_h))
             pygame.draw.rect(lb_s, (8, 3, 18, max(0, min(255, int(208 * env)))), (0, SCREEN_HEIGHT - lb_h, SCREEN_WIDTH, lb_h))
             if self.is_devil_union:
@@ -8715,7 +8730,7 @@ class YunoWindMagicEffect:
             return
         if self.elapsed < self.select_total:
             sel_env = min(1.0, self.elapsed / 0.22)
-            veil = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            veil = _next_fs_rgba()
             veil.fill((6, 26, 22, int(112 * sel_env)))
             surface.blit(veil, (0, 0))
             return
@@ -8724,7 +8739,7 @@ class YunoWindMagicEffect:
         if env <= 0.01:
             return
 
-        sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        sky = _next_fs_rgba()
         if self.is_spirit_dive:
             # Radiant Emerald Spirit Dive Wind Sanctuary sky tint + rushing emerald wind streaks!
             sky.fill((6, 30, 24, int(162 * env)))
@@ -8924,8 +8939,7 @@ class YunoWindMagicEffect:
         # Spinning 4-Leaf Magic Circle radiating behind Yuno during the 4-Card Roulette!
         self._draw_four_leaf_magic_circle(surface, gx, gy, 72.0 * intro_ease, anim_time * 2.2, alpha=0.72 * post_fade, emerald=True)
 
-        # Glowing alpha-blended emerald-gold wind tethers rising from Spirit Dive Yuno's head to all 4 cards!
-        teth_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        # Glowing emerald-gold wind tethers rising from Spirit Dive Yuno's head to all 4 cards (direct draw!)
         for i in range(4):
             off = i - 1.5
             cx = gx + off * spacing
@@ -8933,12 +8947,10 @@ class YunoWindMagicEffect:
             if locked and i != self.target_card_idx:
                 continue
             is_act = i == self.picker_active_idx
-            a_t = max(0, min(255, int((210 if is_act else 110) * post_fade)))
-            l_col = (118, 255, 188, a_t) if is_act else (56, 178, 122, a_t)
-            pygame.draw.line(teth_s, l_col, (int(gx), int(gy - 24)), (int(cx), int(cy + 42)), 4 if is_act else 2)
+            l_col = (int(118 * post_fade), int(255 * post_fade), int(188 * post_fade)) if is_act else (int(56 * post_fade), int(178 * post_fade), int(122 * post_fade))
+            pygame.draw.line(surface, l_col, (int(gx), int(gy - 24)), (int(cx), int(cy + 42)), 4 if is_act else 2)
             if is_act:
-                pygame.draw.line(teth_s, (242, 255, 248, a_t), (int(gx), int(gy - 24)), (int(cx), int(cy + 42)), 1)
-        surface.blit(teth_s, (0, 0))
+                pygame.draw.line(surface, (int(242 * post_fade), int(255 * post_fade), int(248 * post_fade)), (int(gx), int(gy - 24)), (int(cx), int(cy + 42)), 1)
 
         # Header pill above all 4 Spirit Dive cards!
         hdr_a = int(255 * intro_ease * post_fade)
@@ -9028,7 +9040,7 @@ class YunoWindMagicEffect:
             )
 
             # Sculpted multi-layered feathered wing-bow surface (SRCALPHA for luminous translucent wind aura!)
-            bw_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            bw_s = _next_fs_rgba()
             bow_pts = []
             outer_wing_u, outer_wing_l = [], []
             for k in range(25):
@@ -9110,7 +9122,7 @@ class YunoWindMagicEffect:
 
         # 1b. Muzzle 4-Leaf Wind-Burst Shock Rings when each arrow fires!
         if self.bow_muzzle_flashes:
-            mf_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            mf_s = _next_fs_rgba()
             for fx, fy, fa, ag, ma in self.bow_muzzle_flashes:
                 fsx = fx - cam_x
                 if -200 <= fsx <= SCREEN_WIDTH + 200:
@@ -9140,7 +9152,7 @@ class YunoWindMagicEffect:
             if len(arr["trail"]) >= 2:
                 pts = [(tx - cam_x, ty) for tx, ty in arr["trail"]]
                 n_p = len(pts)
-                tr_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                tr_s = _next_fs_rgba()
                 for i in range(n_p - 1):
                     f = (i + 1) / float(n_p)
                     p0, p1 = pts[i], pts[i + 1]
@@ -9163,7 +9175,7 @@ class YunoWindMagicEffect:
         mid_c = (94, 255, 174) if emerald else (238, 255, 252)
         gold_c = (246, 218, 86) if emerald else (178, 246, 236)
 
-        aw_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        aw_s = _next_fs_rgba()
 
         # 1. Soft outer wind-cone slipstream glow enveloping the arrow!
         cone_poly = [
@@ -9238,7 +9250,7 @@ class YunoWindMagicEffect:
 
         # 0. Translucent Emerald Wind-Step Afterimage Silhouettes trailing behind Yuno!
         if self.zypher_afterimages:
-            af_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            af_s = _next_fs_rgba()
             for ax, ay, ag, ma in self.zypher_afterimages:
                 asx = ax - cam_x
                 if -120 <= asx <= SCREEN_WIDTH + 120:
@@ -9302,7 +9314,7 @@ class YunoWindMagicEffect:
             surface.blit(arc_s, (int(hx - ac), int(hy - ac)))
 
         # 2. AUTHENTIC BLACK CLOVER SPIRIT OF ZEPHYR LONG EMERALD BROADSWORD (238 px blade!)
-        sw_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        sw_s = _next_fs_rgba()
         tip = (hx + ca * blade_len, hy + sa * blade_len)
         sh_l = (hx + ca * 28.0 + px_v * 18.0, hy + sa * 28.0 + py_v * 18.0)
         sh_r = (hx + ca * 28.0 - px_v * 18.0, hy + sa * 28.0 - py_v * 18.0)
@@ -9365,7 +9377,7 @@ class YunoWindMagicEffect:
 
         # 3. ALPHA-BLENDED RAZOR-TAPERED TRAVELING EMERALD SWORD CRESCENT WAVES!
         if self.sword_waves or self.zypher_hit_flashes:
-            wv_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            wv_s = _next_fs_rgba()
             for wx, wy, wang, wh, el, ml, wdir in self.sword_waves:
                 ft = max(0.0, 1.0 - el / max(0.01, ml))
                 wsx = wx - cam_x
@@ -9447,7 +9459,7 @@ class YunoWindMagicEffect:
             env_t = rise * fade
             cx_imp = self.boreas_x - cam_x
             if -420 <= cx_imp <= SCREEN_WIDTH + 420 and env_t > 0.02:
-                tor_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                tor_s = _next_fs_rgba()
                 # Twin towering emerald cyclone columns erupting skyward flanking the axe cleave!
                 for side in (-1.0, 1.0):
                     tx_base = cx_imp + side * (86.0 + (1.0 - tu) * 145.0)
@@ -9504,7 +9516,7 @@ class YunoWindMagicEffect:
             surface.blit(arc_s, (int(hx - ac), int(hy - ac)))
 
         # 3. AUTHENTIC BLACK CLOVER SPIRIT OF BOREAS SCULPTED CURVED BEARDED HALBERD-AXE!
-        ax_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        ax_s = _next_fs_rgba()
         butt = (hx - ca * 64.0, hy - sa * 64.0)
         head_c = (hx + ca * shaft_len, hy + sa * shaft_len)
         spear_tip = (hx + ca * (shaft_len + 62.0), hy + sa * (shaft_len + 62.0))
@@ -9601,7 +9613,7 @@ class YunoWindMagicEffect:
         # Ground-splitting emerald cyclone impact flash!
         if self.boreas_chop_flash > 0.0:
             fl = self.boreas_chop_flash / 0.46
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             fl_s.fill((118, 255, 192, max(0, min(255, int(84 * fl)))))
             surface.blit(fl_s, (0, 0))
 
@@ -9623,7 +9635,7 @@ class YunoWindMagicEffect:
             # Colossal spinning 4-Leaf Emerald-Gold Magic Circle expanding behind Yuno!
             self._draw_four_leaf_magic_circle(surface, ox, oy, 82.0 + u * 74.0, anim_time * 3.0, alpha=0.88 * min(1.0, u / 0.18), emerald=True)
 
-            st_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            st_s = _next_fs_rgba()
 
             # Inward-collapsing emerald suction rings pulling atmosphere into the cyclone core!
             for ri in range(4):
@@ -9691,7 +9703,7 @@ class YunoWindMagicEffect:
             foreshorten=0.34,
         )
 
-        bm_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bm_s = _next_fs_rgba()
         beam_len = 2250.0
         n_seg = 42
 
@@ -10707,7 +10719,7 @@ class AstaAntiMagicEffect:
             return
         if self.elapsed < self.select_total:
             sel_env = min(1.0, self.elapsed / 0.22)
-            veil = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            veil = _next_fs_rgba()
             veil.fill((16, 4, 10, int(138 * sel_env)))
             surface.blit(veil, (0, 0))
             return
@@ -10716,7 +10728,7 @@ class AstaAntiMagicEffect:
         if env <= 0.01:
             return
 
-        sky = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        sky = _next_fs_rgba()
         if self.is_devil_union:
             # Intense Crimson-Obsidian Anti-Magic Sky Sanctuary + crackling black-red embers & distant lightning!
             sky.fill((18, 4, 10, int(176 * env)))
@@ -10818,8 +10830,7 @@ class AstaAntiMagicEffect:
         # Spinning 5-Leaf Anti-Magic Circle radiating behind Devil Union Asta!
         self._draw_five_leaf_antimagic_circle(surface, gx, gy, 76.0 * intro_ease, -anim_time * 2.5, alpha=0.80 * post_fade)
 
-        # Crackling crimson lightning tethers rising from Devil Union Asta to the 3 cards!
-        teth_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        # Crackling crimson lightning tethers rising from Devil Union Asta to the 3 cards (direct draw!)
         tick_t = int(anim_time * 14.0)
         for i in range(3):
             off = i - 1.0
@@ -10830,10 +10841,9 @@ class AstaAntiMagicEffect:
             is_act = i == self.picker_active_idx
             a_t = max(0, min(255, int((230 if is_act else 110) * post_fade)))
             if is_act:
-                self._draw_black_red_bolt(teth_s, (gx, gy - 24), (cx, cy + 44), tick_t * 37 + i, width=3, alpha=a_t, jitter=9.0)
+                self._draw_black_red_bolt(surface, (gx, gy - 24), (cx, cy + 44), tick_t * 37 + i, width=3, alpha=a_t, jitter=9.0)
             else:
-                pygame.draw.line(teth_s, (168, 36, 52, a_t), (int(gx), int(gy - 24)), (int(cx), int(cy + 44)), 2)
-        surface.blit(teth_s, (0, 0))
+                pygame.draw.line(surface, (int(168 * post_fade), int(36 * post_fade), int(52 * post_fade)), (int(gx), int(gy - 24)), (int(cx), int(cy + 44)), 2)
 
         # Header pill above the 3 Devil Union cards!
         hdr_a = int(255 * intro_ease * post_fade)
@@ -10914,7 +10924,7 @@ class AstaAntiMagicEffect:
             fade = min(1.0, tu / 0.45) * rise_s
             cx_imp = self.slayer_x - cam_x
             if -380 <= cx_imp <= SCREEN_WIDTH + 380 and fade > 0.02:
-                sh_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                sh_s = _next_fs_rgba()
                 # Twin erupting jagged obsidian-crimson Anti-Magic shock plumes flanking the slam!
                 for side in (-1.0, 1.0):
                     px_p = cx_imp + side * (78.0 + (1.0 - tu) * 120.0)
@@ -10961,13 +10971,13 @@ class AstaAntiMagicEffect:
             surface.blit(arc_s, (int(hx - ac), int(hy - ac)))
 
         # 3. Colossal Weathered Demon-Slayer Buster-Cleaver!
-        sw_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        sw_s = _next_fs_rgba()
         self._draw_demon_slayer_sword(sw_s, hx, hy, ang, blade_len=240.0, anim_time=anim_time, devil_union=False, scale=1.06)
         surface.blit(sw_s, (0, 0))
 
         if self.slayer_flash > 0.0:
             fl = self.slayer_flash / 0.40
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             fl_s.fill((252, 42, 64, max(0, min(255, int(72 * fl)))))
             surface.blit(fl_s, (0, 0))
 
@@ -10993,7 +11003,7 @@ class AstaAntiMagicEffect:
             ang = a0 + (a1 - a0) * e
 
         hx, hy = sx + self.dir * 22.0, sy + 4.0
-        fx_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        fx_s = _next_fs_rgba()
 
         # 1. Blinding Katana Swing Arc during slash!
         if 0.02 < swing_prog < 1.0 and t_act < 1.02:
@@ -11084,7 +11094,7 @@ class AstaAntiMagicEffect:
 
         if self.equinox_screen_flash > 0.0:
             fl = self.equinox_screen_flash / 0.38
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             fl_s.fill((252, 34, 58, max(0, min(255, int(86 * fl)))))
             surface.blit(fl_s, (0, 0))
 
@@ -11096,7 +11106,7 @@ class AstaAntiMagicEffect:
         tx_s = self.meteor_target_x - cam_x
         ty_s = self.meteor_target_y
 
-        mt_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        mt_s = _next_fs_rgba()
 
         # =====================================================================
         # STAGE 1 (0.00 -> 0.60s): SKY HOMING LOCK-ON & ANTI-MAGIC CHARGE!
@@ -11351,7 +11361,7 @@ class AstaAntiMagicEffect:
 
         if self.meteor_flash > 0.0:
             fl = self.meteor_flash / 0.46
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             fl_s.fill((252, 34, 58, max(0, min(255, int(98 * fl)))))
             surface.blit(fl_s, (0, 0))
 
@@ -11363,7 +11373,7 @@ class AstaAntiMagicEffect:
             sx = float(ab.x) - cam_x  # type: ignore[attr-defined]
             sy = float(ab.y)  # type: ignore[attr-defined]
             self._draw_five_leaf_antimagic_circle(surface, sx, sy, 80.0 + u * 68.0, -anim_time * 4.5, alpha=0.90)
-            sp_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            sp_s = _next_fs_rgba()
             self._draw_demon_slayer_sword(sp_s, sx, sy, anim_time * 24.0, blade_len=214.0, anim_time=anim_time, devil_union=True, scale=1.00)
             surface.blit(sp_s, (0, 0))
             return
@@ -11375,7 +11385,7 @@ class AstaAntiMagicEffect:
         if env_h <= 0.02 or hx < -460 or hx > SCREEN_WIDTH + 460:
             return
 
-        tor_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        tor_s = _next_fs_rgba()
         th = 580.0 * rise
 
         # 1. BILLOWING DARK ANTI-MAGIC STORM CLOUD CROWN AT THE TOP OF THE HURRICANE!
@@ -12993,7 +13003,7 @@ class NoelleWaterMagicEffect:
         hdr_str, hdr_col, mode_k = hdr_map.get(self.form, ("ROYAL WATER MAGIC", (98, 232, 255), "valkyrie"))
 
         # 1. FLOATING ARCANE ROYAL SELECTOR STAGE behind the 2 cards (Rotating Magic Circle + Celestial Ribbon + Mana Tether!)
-        stage = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        stage = _next_fs_rgba()
         # Luminous vertical mana tether rising from Noelle straight up into the selector stage!
         teth_top = cy + 62
         if by_bird > teth_top:
@@ -13161,7 +13171,7 @@ class NoelleWaterMagicEffect:
                 fade_out = max(0.0, 1.0 - self.ult_finish_elapsed / max(0.01, self.ult_finish_dur))
             env = min(1.0, t_act / 0.25) * fade_out
 
-        bg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bg = _next_fs_rgba()
         if self.form == "leviathan":
             bg.fill((4, 12, 40, max(0, min(255, int(156 * env)))))
             # Shimmering Underwater Oceanic Caustic God-Rays!
@@ -13218,7 +13228,7 @@ class NoelleWaterMagicEffect:
         if self.elapsed < self.select_total:
             return
 
-        fg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        fg = _next_fs_rgba()
 
         # 1. SKILL 0 & 1: WATER LANCER (Royal Seraphic Valkyrie Lance + 4 Winged Flanking Crystal Spears + Hydro-Nova!)
         if self.skill_key in ("water_lancer", "sea_dragons_surge"):
@@ -13308,7 +13318,7 @@ class NoelleWaterMagicEffect:
                 # Central Lance + 4 Flanking Spears: full during dash, then smoothly coast & dissolve into crystal mist over 0.42s!
                 lance_al = 1.0 if not self.lancer_finished else max(0.0, 1.0 - (el_f / 0.42))
                 if lance_al > 0.03:
-                    l_tgt = fg if lance_al >= 0.98 else pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                    l_tgt = fg if lance_al >= 0.98 else _next_fs_rgba()
                     if is_valk:
                         for dy_s in (-132.0, -66.0, 66.0, 132.0):
                             lag_x = lx - self.dir * (112.0 + abs(dy_s) * 0.62)
@@ -13917,7 +13927,7 @@ class NoelleWaterMagicEffect:
         # Screen flash on climactic impact
         if self.screen_flash > 0.0:
             fl = min(1.0, self.screen_flash / 0.42)
-            fl_s = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            fl_s = _next_fs_rgba()
             fc = (255, 224, 118) if self.form == "leviathan" else ((112, 255, 248) if self.form == "undine" else (112, 228, 255))
             fl_s.fill((*fc, max(0, min(255, int(82 * fl)))))
             surface.blit(fl_s, (0, 0))

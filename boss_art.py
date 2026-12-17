@@ -6,7 +6,10 @@ import math
 import random
 import pygame
 
-from constants import GOLD, WHITE
+from constants import GOLD, WHITE, fast_convert_alpha
+
+_BOSS_ART_CACHE: dict[tuple, pygame.Surface] = {}
+_BOSS_ART_CACHE_MAX = 160
 
 
 BOSS_DESIGNS: list[dict] = [
@@ -175,10 +178,50 @@ def draw_boss_pig_artwork(
     frost_tint: float = 0.0,
     knocked_out: bool = False,
 ) -> None:
-    """Render one of the 10 distinct hand-crafted Colossal Boss / Mini-Boss Pig designs with live aura & armor!"""
+    """Render one of the 10 distinct hand-crafted Colossal Boss / Mini-Boss Pig designs (HD supersampled & cached!)."""
     cfg = get_boss_design(boss_design_id)
     bid = int(cfg["id"])
     r = max(14, int(round(radius)))
+    lx_q = int(round(look_offset[0] * 3.0))
+    ly_q = int(round(look_offset[1] * 3.0))
+    anim_q = 0 if (anim_phase == 0.0 or r <= 24) else (int(anim_phase * 8.0) % 24)
+    ck = (bid, r, bool(is_miniboss), damage_stage, bool(panic), lx_q, ly_q, anim_q, bool(knocked_out), frost_tint > 0.0, hit_flash > 0.0)
+    img = _BOSS_ART_CACHE.get(ck)
+    if img is None:
+        q_anim = (anim_q / 8.0) if anim_q > 0 else 0.0
+        # 1.5x supersampled anti-aliasing for crisp HD boss art!
+        r_hi = int(round(r * 1.5)) if r <= 68 else r
+        raw = _render_boss_base_surface(
+            cfg, bid, r_hi, is_miniboss, damage_stage, panic, (lx_q / 3.0, ly_q / 3.0), q_anim,
+            hit_flash if hit_flash > 0.0 else 0.0, 1.0 if frost_tint > 0.0 else 0.0, knocked_out,
+        )
+        if r_hi != r:
+            tgt = max(24, int(round(raw.get_width() * (r / float(r_hi)))))
+            raw = pygame.transform.smoothscale(raw, (tgt, tgt))
+        img = fast_convert_alpha(raw)
+        if len(_BOSS_ART_CACHE) >= _BOSS_ART_CACHE_MAX:
+            for old_k in list(_BOSS_ART_CACHE.keys())[: _BOSS_ART_CACHE_MAX // 4]:
+                _BOSS_ART_CACHE.pop(old_k, None)
+        _BOSS_ART_CACHE[ck] = img
+
+    angle_deg = -math.degrees(angle_rad)
+    final_img = img if abs(angle_deg) < 0.3 else pygame.transform.rotate(img, angle_deg)
+    surface.blit(final_img, final_img.get_rect(center=(int(round(cx)), int(round(cy)))))
+
+
+def _render_boss_base_surface(
+    cfg: dict,
+    bid: int,
+    r: int,
+    is_miniboss: bool,
+    damage_stage: int,
+    panic: bool,
+    look_offset: tuple[float, float],
+    anim_phase: float,
+    hit_flash: float,
+    frost_tint: float,
+    knocked_out: bool,
+) -> pygame.Surface:
     sc = r / 58.0
     canvas_sz = int(r * 4.8) + 28
     mid = canvas_sz // 2
@@ -491,6 +534,4 @@ def draw_boss_pig_artwork(
     if hit_flash > 0.0:
         img.fill((86, 76, 76, 0), special_flags=pygame.BLEND_RGBA_ADD)
 
-    angle_deg = -math.degrees(angle_rad)
-    final_img = img if abs(angle_deg) < 0.3 else pygame.transform.rotate(img, angle_deg)
-    surface.blit(final_img, final_img.get_rect(center=(int(round(cx)), int(round(cy)))))
+    return img

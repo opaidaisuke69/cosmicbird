@@ -251,6 +251,9 @@ class Game:
         self.pan_last_mouse_x: int = 0
 
         self._active_ui_buttons: list[Button] = []
+        self._menu_cache_surf: pygame.Surface | None = None
+        self._menu_cache_key: tuple | None = None
+        self._menu_cached_btns: list[Button] = []
 
         # Scenic title backdrop & Lobby theme music
         self._load_level(0, start_playing=False)
@@ -286,11 +289,12 @@ class Game:
                 else (pygame.RESIZABLE | pygame.SCALED, 0)
             )
         for fl in flags_try:
-            try:
-                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), fl)
-                return
-            except pygame.error:
-                continue
+            for use_vsync in (1, 0):
+                try:
+                    self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), fl, vsync=use_vsync)
+                    return
+                except (pygame.error, TypeError):
+                    continue
         self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
 
     def toggle_fullscreen(self) -> None:
@@ -1937,11 +1941,13 @@ class Game:
             for bird in list(self.active_birds):
                 bird.update(sub_dt, self)
             for blk in list(self.blocks):
-                if blk.alive and blk.step_physics_effects(sub_dt):
-                    self._destroy_block(blk)
+                if blk.alive and (blk.bubble_timer > 0.0 or blk.anti_grav_timer > 0.0 or blk.acid_timer > 0.0):
+                    if blk.step_physics_effects(sub_dt):
+                        self._destroy_block(blk)
             for pig in list(self.pigs):
-                if pig.alive and pig.step_physics_effects(sub_dt):
-                    self._destroy_pig(pig)
+                if pig.alive and (pig.is_boss or pig.is_miniboss or pig.bubble_timer > 0.0 or pig.anti_grav_timer > 0.0 or pig.barrier_suspended or pig.acid_timer > 0.0):
+                    if pig.step_physics_effects(sub_dt):
+                        self._destroy_pig(pig)
             # Plasma orb zaps nearby armor & exposed pigs while gliding!
             for proj in list(self.projectiles):
                 if proj.alive and proj.kind == "plasma":
@@ -1964,7 +1970,8 @@ class Game:
         for blk in self.blocks:
             if blk.alive:
                 blk.update(dt)
-                if blk.body.position.x < -300 or blk.body.position.x > WORLD_WIDTH + 300 or blk.body.position.y > GROUND_Y + 250:
+                bpos = blk.body.position
+                if bpos.x < -300 or bpos.x > WORLD_WIDTH + 300 or bpos.y > GROUND_Y + 250:
                     blk.remove_from_space()
         self.blocks = [b for b in self.blocks if b.alive]
 
@@ -1985,12 +1992,13 @@ class Game:
         for pig in self.pigs:
             if pig.alive:
                 pig.update(dt, threat_pos=threat_pos)
+                ppos = pig.body.position
+                px, py = float(ppos.x), float(ppos.y)
                 if getattr(pig, "is_boss", False):
-                    px, py = float(pig.body.position.x), float(pig.body.position.y)
                     if px < 1220 or px > WORLD_WIDTH - 120 or py > GROUND_Y - pig.radius + 10:
                         pig.body.position = (max(1240.0, min(WORLD_WIDTH - 140.0, px)), min(float(GROUND_Y) - pig.radius, py))
                         pig.body.velocity = (0.0, 0.0)
-                elif pig.body.position.x < -200 or pig.body.position.x > WORLD_WIDTH + 200 or pig.body.position.y > GROUND_Y + 120:
+                elif px < -200 or px > WORLD_WIDTH + 200 or py > GROUND_Y + 120:
                     self._destroy_pig(pig)
         self.pigs = [p for p in self.pigs if p.alive]
 
@@ -2288,156 +2296,243 @@ class Game:
         for flag in self.flags:
             flag.draw(surface, cam_x, self.anim_time)
 
+    def _render_menu_cached(self, mouse_pos: tuple[int, int]) -> None:
+        """Render full-screen menus into a display-format cached canvas for silky 60 FPS on mobile!
+        Rebuilds instantly on ANY tap/click/hover/state change/wheel spin, and smoothly ticks ambient sparkles."""
+        st = self.state
+        hov_sig = tuple(i for i, b in enumerate(self._menu_cached_btns) if b.rect.collidepoint(mouse_pos))
+        anim_hz = 8.0 if IS_ANDROID else 14.0
+        t_tick = int(self.anim_time * anim_hz)
+
+        if st == "title":
+            state_sig = (
+                self.gold,
+                self.emeralds,
+                sum(self.best_stars.values()),
+                self.endless_best_wave,
+                self.endless_best_score,
+                self.equipped_slingshot,
+                tuple(self.unlocked_limited),
+                self.lobby_spotlight_key,
+                self.sounds.muted,
+                self.is_fullscreen,
+                self._reset_confirm_timer > 0.0,
+            )
+        elif st == "shop":
+            state_sig = (
+                self.shop_tab,
+                self.shop_skin_page,
+                self.shop_selected_skin,
+                tuple(self.owned_slingshots),
+                self.equipped_slingshot,
+                tuple(sorted(self.potions.items())),
+                tuple(self.unlocked_limited),
+                self.campaign_champion,
+                self.gold,
+                self.emeralds,
+                round(self.wheel_angle, 3) if self.wheel_spinning else round(self.wheel_angle, 1),
+                self.wheel_spinning,
+                self.wheel_last_msg,
+                self.wheel_last_jackpot,
+                self.wheel_spins,
+                self.shop_flash_msg,
+            )
+        elif st == "campaign":
+            state_sig = (
+                self.campaign_page,
+                len(self.best_stars),
+                sum(self.best_stars.values()),
+                sum(self.best_scores.values()),
+            )
+        elif st == "endless_select":
+            state_sig = (
+                self.selector_mode,
+                self.campaign_select_level_idx,
+                self.endless_wave,
+                self.endless_select_for_next_wave,
+                self.endless_select_page,
+                self.selector_category,
+                tuple(self.campaign_selected_squad),
+                tuple(self.endless_selected_squad),
+                self.selector_flash_msg,
+                tuple(self.unlocked_limited),
+            )
+        else:  # guide
+            state_sig = (self.guide_page,)
+
+        mkey = (st, state_sig, hov_sig, t_tick)
+        if self._menu_cache_surf is None:
+            self._menu_cache_surf = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
+
+        if self._menu_cache_key != mkey:
+            self._menu_cache_key = mkey
+            buf = self._menu_cache_surf
+            self.background.draw(buf, self.cam_x, dark_moon_env=0.0, anim_time=self.anim_time)
+            if st == "title":
+                # Draw subtle scenic castle silhouette behind the lobby veil
+                self.slingshot.draw_back(buf, self.cam_x)
+                for block in self.blocks:
+                    block.draw(buf, self.cam_x)
+                self._draw_banners(buf, self.cam_x)
+                for pig in self.pigs:
+                    pig.draw(buf, self.cam_x)
+                self.slingshot.draw_loaded_bird(buf, self.cam_x)
+                self.slingshot.draw_front(buf, self.cam_x)
+                self._menu_cached_btns = self.ui.draw_title_screen(
+                    buf,
+                    self.levels,
+                    self.best_stars,
+                    self.endless_best_wave,
+                    self.endless_best_score,
+                    self.anim_time,
+                    mouse_pos,
+                    sfx_muted=self.sounds.muted,
+                    gold=self.gold,
+                    emeralds=self.emeralds,
+                    equipped_slingshot=self.equipped_slingshot,
+                    unlocked_collabs=self.unlocked_limited,
+                    spotlight_key=self.lobby_spotlight_key,
+                    is_fullscreen=self.is_fullscreen,
+                    reset_confirm=(self._reset_confirm_timer > 0.0),
+                )
+            elif st == "shop":
+                self._menu_cached_btns = draw_shop_screen(
+                    buf,
+                    active_tab=self.shop_tab,
+                    skin_page=self.shop_skin_page,
+                    selected_skin_key=self.shop_selected_skin,
+                    owned_slingshots=self.owned_slingshots,
+                    equipped_slingshot=self.equipped_slingshot,
+                    potions=self.potions,
+                    unlocked_limited=self.unlocked_limited,
+                    campaign_champion=self.campaign_champion,
+                    gold=self.gold,
+                    emeralds=self.emeralds,
+                    wheel_angle=self.wheel_angle,
+                    wheel_spinning=self.wheel_spinning,
+                    wheel_last_msg=self.wheel_last_msg,
+                    wheel_last_jackpot=self.wheel_last_jackpot,
+                    wheel_spins=self.wheel_spins,
+                    shop_flash_msg=self.shop_flash_msg,
+                    anim_time=self.anim_time,
+                    mouse_pos=mouse_pos,
+                )
+            elif st == "campaign":
+                self._menu_cached_btns = self.ui.draw_campaign_map(
+                    buf, self.levels, self.best_stars, self.best_scores, mouse_pos, page=self.campaign_page, anim_time=self.anim_time
+                )
+            elif st == "endless_select":
+                sel_mode, target_num, _, _, max_pts, squad_ref = self._get_selector_context()
+                camp_lvl = self.levels[self.campaign_select_level_idx % len(self.levels)] if sel_mode == "campaign" else None
+                self._menu_cached_btns = self.ui.draw_endless_selector(
+                    buf,
+                    target_num,
+                    max_pts,
+                    squad_ref,
+                    self.endless_select_page,
+                    self.endless_best_wave,
+                    self.endless_best_score,
+                    allow_wave_pick=(sel_mode == "endless" and not self.endless_select_for_next_wave),
+                    mouse_pos=mouse_pos,
+                    anim_time=self.anim_time,
+                    unlocked_limited=self.unlocked_limited,
+                    selector_mode=sel_mode,
+                    campaign_level=camp_lvl,
+                    flash_msg=self.selector_flash_msg,
+                    selected_category=self.selector_category,
+                )
+            else:  # guide
+                self._menu_cached_btns = self.ui.draw_bird_guide(buf, self.guide_page, mouse_pos, anim_time=self.anim_time)
+
+        self.screen.blit(self._menu_cache_surf, (0, 0))
+        self._active_ui_buttons = self._menu_cached_btns
+
     def render(self) -> None:
         mouse_pos = pygame.mouse.get_pos() if not self.headless else (0, 0)
-        if self.state in ("campaign", "endless_select", "shop", "guide"):
-            # Full-screen menus sit over a dark obsidian veil — skip expensive hidden world/entity draws!
-            self.background.draw(self.screen, self.cam_x, dark_moon_env=0.0, anim_time=self.anim_time)
-        else:
-            sx, sy = self.particles.shake_offset
-            use_shake_buf = (sx != 0 or sy != 0)
-            canvas = self.world_surface if use_shake_buf else self.screen
+        if self.state in ("title", "shop", "campaign", "endless_select", "guide"):
+            self._render_menu_cached(mouse_pos)
+            if not self.headless:
+                pygame.display.flip()
+            return
 
-            dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
-            self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
-            for dom in self.gojo_domains:
-                dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
-            for sdom in self.sukuna_domains:
-                sdom.draw_backdrop(canvas, self.cam_x, self.anim_time)
-            for ydm in self.yami_dark_magics:
-                ydm.draw_backdrop(canvas, self.cam_x, self.anim_time)
-            for ywm in self.yuno_wind_magics:
-                ywm.draw_backdrop(canvas, self.cam_x, self.anim_time)
-            for aam in self.asta_anti_magics:
-                aam.draw_backdrop(canvas, self.cam_x, self.anim_time)
-            for nwm in self.noelle_water_magics:
-                nwm.draw_backdrop(canvas, self.cam_x, self.anim_time)
-            # God-tier full-screen transformation backdrop when Yuno, Asta, or Noelle awakens on the slingshot!
-            _lb_t = self.slingshot.loaded_bird
-            _lb_transforming = _lb_t is not None and (
-                getattr(_lb_t, "noelle_transform_timer", 0.0) > 0.0
-                or getattr(_lb_t, "spirit_transform_timer", 0.0) > 0.0
-                or getattr(_lb_t, "devil_transform_timer", 0.0) > 0.0
-            )
-            if _lb_transforming and hasattr(_lb_t, "draw_transform_backdrop"):
-                _lb_t.draw_transform_backdrop(canvas, self.cam_x, self.anim_time)
-            self.slingshot.draw_back(canvas, self.cam_x)
+        sx, sy = self.particles.shake_offset
+        use_shake_buf = (sx != 0 or sy != 0)
+        canvas = self.world_surface if use_shake_buf else self.screen
 
-            for block in self.blocks:
-                block.draw(canvas, self.cam_x)
-            self._draw_banners(canvas, self.cam_x)
-            for ch in self.chests:
-                ch.draw(canvas, self.cam_x, self.anim_time)
-            for pig in self.pigs:
-                pig.draw(canvas, self.cam_x)
-            for dp in self.dying_pigs:
-                dp.draw(canvas, self.cam_x)
-            for tv in self.time_vanishes:
-                tv.draw(canvas, self.cam_x)
-            for vv in self.void_vanishes:
-                vv.draw(canvas, self.cam_x)
+        dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
+        self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
+        for dom in self.gojo_domains:
+            dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for sdom in self.sukuna_domains:
+            sdom.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for ydm in self.yami_dark_magics:
+            ydm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for ywm in self.yuno_wind_magics:
+            ywm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for aam in self.asta_anti_magics:
+            aam.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for nwm in self.noelle_water_magics:
+            nwm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        # God-tier full-screen transformation backdrop when Yuno, Asta, or Noelle awakens on the slingshot!
+        _lb_t = self.slingshot.loaded_bird
+        _lb_transforming = _lb_t is not None and (
+            getattr(_lb_t, "noelle_transform_timer", 0.0) > 0.0
+            or getattr(_lb_t, "spirit_transform_timer", 0.0) > 0.0
+            or getattr(_lb_t, "devil_transform_timer", 0.0) > 0.0
+        )
+        if _lb_transforming and hasattr(_lb_t, "draw_transform_backdrop"):
+            _lb_t.draw_transform_backdrop(canvas, self.cam_x, self.anim_time)
+        self.slingshot.draw_back(canvas, self.cam_x)
 
-            self.slingshot.draw_loaded_bird(canvas, self.cam_x)
-            for egg in self.eggs:
-                egg.draw(canvas, self.cam_x)
-            for proj in self.projectiles:
-                proj.draw(canvas, self.cam_x)
-            for sph in self.chrono_spheres:
-                sph.draw(canvas, self.cam_x, self.anim_time)
-            for arr in self.athena_arrows:
-                arr.draw(canvas, self.cam_x)
-            for bird in self.active_birds:
-                bird.draw(canvas, self.cam_x)
+        for block in self.blocks:
+            block.draw(canvas, self.cam_x)
+        self._draw_banners(canvas, self.cam_x)
+        for ch in self.chests:
+            ch.draw(canvas, self.cam_x, self.anim_time)
+        for pig in self.pigs:
+            pig.draw(canvas, self.cam_x)
+        for dp in self.dying_pigs:
+            dp.draw(canvas, self.cam_x)
+        for tv in self.time_vanishes:
+            tv.draw(canvas, self.cam_x)
+        for vv in self.void_vanishes:
+            vv.draw(canvas, self.cam_x)
 
-            self.slingshot.draw_front(canvas, self.cam_x)
-            for dom in self.gojo_domains:
-                dom.draw_foreground(canvas, self.cam_x, self.anim_time)
-            for sdom in self.sukuna_domains:
-                sdom.draw_foreground(canvas, self.cam_x, self.anim_time)
-            self.particles.draw(canvas, self.cam_x)
-            for ydm in self.yami_dark_magics:
-                ydm.draw_foreground(canvas, self.cam_x, self.anim_time)
-            for ywm in self.yuno_wind_magics:
-                ywm.draw_foreground(canvas, self.cam_x, self.anim_time)
-            for aam in self.asta_anti_magics:
-                aam.draw_foreground(canvas, self.cam_x, self.anim_time)
-            for nwm in self.noelle_water_magics:
-                nwm.draw_foreground(canvas, self.cam_x, self.anim_time)
-            if _lb_transforming and hasattr(_lb_t, "draw_transform_foreground"):
-                _lb_t.draw_transform_foreground(canvas, self.cam_x, self.anim_time)
+        self.slingshot.draw_loaded_bird(canvas, self.cam_x)
+        for egg in self.eggs:
+            egg.draw(canvas, self.cam_x)
+        for proj in self.projectiles:
+            proj.draw(canvas, self.cam_x)
+        for sph in self.chrono_spheres:
+            sph.draw(canvas, self.cam_x, self.anim_time)
+        for arr in self.athena_arrows:
+            arr.draw(canvas, self.cam_x)
+        for bird in self.active_birds:
+            bird.draw(canvas, self.cam_x)
 
-            if use_shake_buf:
-                self.screen.fill((20, 26, 38))
-                self.screen.blit(canvas, (sx, sy))
+        self.slingshot.draw_front(canvas, self.cam_x)
+        for dom in self.gojo_domains:
+            dom.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for sdom in self.sukuna_domains:
+            sdom.draw_foreground(canvas, self.cam_x, self.anim_time)
+        self.particles.draw(canvas, self.cam_x)
+        for ydm in self.yami_dark_magics:
+            ydm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for ywm in self.yuno_wind_magics:
+            ywm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for aam in self.asta_anti_magics:
+            aam.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for nwm in self.noelle_water_magics:
+            nwm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        if _lb_transforming and hasattr(_lb_t, "draw_transform_foreground"):
+            _lb_t.draw_transform_foreground(canvas, self.cam_x, self.anim_time)
+
+        if use_shake_buf:
+            self.screen.fill((20, 26, 38))
+            self.screen.blit(canvas, (sx, sy))
 
         self._active_ui_buttons = []
-        if self.state == "title":
-            self._active_ui_buttons = self.ui.draw_title_screen(
-                self.screen,
-                self.levels,
-                self.best_stars,
-                self.endless_best_wave,
-                self.endless_best_score,
-                self.anim_time,
-                mouse_pos,
-                sfx_muted=self.sounds.muted,
-                gold=self.gold,
-                emeralds=self.emeralds,
-                equipped_slingshot=self.equipped_slingshot,
-                unlocked_collabs=self.unlocked_limited,
-                spotlight_key=self.lobby_spotlight_key,
-                is_fullscreen=self.is_fullscreen,
-                reset_confirm=(self._reset_confirm_timer > 0.0),
-            )
-        elif self.state == "shop":
-            self._active_ui_buttons = draw_shop_screen(
-                self.screen,
-                active_tab=self.shop_tab,
-                skin_page=self.shop_skin_page,
-                selected_skin_key=self.shop_selected_skin,
-                owned_slingshots=self.owned_slingshots,
-                equipped_slingshot=self.equipped_slingshot,
-                potions=self.potions,
-                unlocked_limited=self.unlocked_limited,
-                campaign_champion=self.campaign_champion,
-                gold=self.gold,
-                emeralds=self.emeralds,
-                wheel_angle=self.wheel_angle,
-                wheel_spinning=self.wheel_spinning,
-                wheel_last_msg=self.wheel_last_msg,
-                wheel_last_jackpot=self.wheel_last_jackpot,
-                wheel_spins=self.wheel_spins,
-                shop_flash_msg=self.shop_flash_msg,
-                anim_time=self.anim_time,
-                mouse_pos=mouse_pos,
-            )
-        elif self.state == "campaign":
-            self._active_ui_buttons = self.ui.draw_campaign_map(
-                self.screen, self.levels, self.best_stars, self.best_scores, mouse_pos, page=self.campaign_page, anim_time=self.anim_time
-            )
-        elif self.state == "endless_select":
-            sel_mode, target_num, _, _, max_pts, squad_ref = self._get_selector_context()
-            camp_lvl = self.levels[self.campaign_select_level_idx % len(self.levels)] if sel_mode == "campaign" else None
-            self._active_ui_buttons = self.ui.draw_endless_selector(
-                self.screen,
-                target_num,
-                max_pts,
-                squad_ref,
-                self.endless_select_page,
-                self.endless_best_wave,
-                self.endless_best_score,
-                allow_wave_pick=(sel_mode == "endless" and not self.endless_select_for_next_wave),
-                mouse_pos=mouse_pos,
-                anim_time=self.anim_time,
-                unlocked_limited=self.unlocked_limited,
-                selector_mode=sel_mode,
-                campaign_level=camp_lvl,
-                flash_msg=self.selector_flash_msg,
-                selected_category=self.selector_category,
-            )
-        elif self.state == "guide":
-            self._active_ui_buttons = self.ui.draw_bird_guide(self.screen, self.guide_page, mouse_pos, anim_time=self.anim_time)
-        else:
+        if True:
             active_bird, is_airborne = self._get_current_hud_bird()
             hud_btns = self.ui.draw_hud(
                 self.screen,
