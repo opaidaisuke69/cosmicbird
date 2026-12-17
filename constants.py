@@ -565,6 +565,9 @@ def get_squad_points(squad: list[str]) -> int:
     return sum(get_bird_points(k) for k in squad)
 
 
+SQUAD_MAX_POINTS = 12
+
+
 def get_squad_point_budget(
     level_num: int,
     *,
@@ -573,24 +576,8 @@ def get_squad_point_budget(
     bonus_points: int = 0,
     available_birds: list[str] | None = None,
 ) -> int:
-    """Compute allowed Squad Equip Points from low to high:
-    Starts at 5 pts on Lv/Wave 1, rises smoothly on harder levels,
-    grants extra points on Mini-Boss (+2) and Colossal Boss (+4) stages,
-    and caps by the total points of available birds."""
-    lv = max(1, int(level_num))
-    if lv <= 10:
-        base = 4 + lv                          # Lv 1->5, 2->6, 3->7, 4->8, 5->9 (+2 MB=11), ..., 10->14 (+4 Boss=18)
-    elif lv <= 25:
-        base = 14 + (lv - 10) // 2             # Lv 12->15, 15->16 (+2 MB=18), 20->19 (+4 Boss=23), 25->21
-    elif lv <= 60:
-        base = 21 + (lv - 25) // 3             # Lv 30->22 (+4=26), 40->26 (+4=30), 50->29 (+4=33), 60->32
-    elif lv <= 150:
-        base = 32 + (lv - 60) // 6             # Lv 100->38 (+4=42), 150->47 (+4=51)
-    else:
-        base = min(65, 47 + (lv - 150) // 15)  # Lv 200->50 (+4=54), 300->57 (+4=61), 500->65 (+4=69)
-
-    boss_bonus = 4 if is_boss else (2 if is_miniboss else 0)
-    raw = base + boss_bonus + max(0, int(bonus_points))
+    """Fixed 12-point Squad Equip Budget from Level/Wave 1 onward across both Campaign and Endless."""
+    raw = SQUAD_MAX_POINTS
     if available_birds is not None:
         max_avail = sum(get_bird_points(k) for k in dict.fromkeys(available_birds))
         if max_avail > 0:

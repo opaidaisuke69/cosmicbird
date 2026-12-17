@@ -302,7 +302,7 @@ class Game:
         self._save_records()
 
     def reset_local_save(self) -> None:
-        """Reset this PC's local save back to zero score, 0 stars, starter Gold/Emeralds & clean 5-pt squads."""
+        """Reset this PC's local save back to zero score, 0 stars, starter Gold/Emeralds & clean 12-pt squads."""
         fresh = reset_save_data()
         self.best_stars = dict(fresh["campaign_stars"])
         self.best_scores = dict(fresh["campaign_scores"])

@@ -16,6 +16,7 @@ from constants import (
     GOLD,
     GROUND_Y,
     PIG_TYPES,
+    SQUAD_MAX_POINTS,
     WORLD_WIDTH,
     build_random_squad_for_budget,
     get_bird_points,
@@ -627,37 +628,24 @@ _HEAVY_SIEGE_POOL: list[str] = [
 
 
 def _pick_campaign_squad(level_num: int, is_boss: bool = False, is_miniboss: bool = False) -> list[str]:
-    """Curate a balanced, strategic bird lineup across all 56 Cosmic Birds (including owned Collab Birds)."""
-    rng = random.Random(level_num * 9973 + (777 if is_boss else 313))
+    """Curate a balanced, unique bird lineup strictly within the fixed 12-point budget."""
+    rng = random.Random(level_num * 9973 + (777 if is_boss else (555 if is_miniboss else 313)))
     std_order = list(BIRD_ORDER)
-    if is_boss:
-        size = min(13, 8 + min(5, level_num // 60))
-        elites_n = min(5, 2 + level_num // 90)
-        elites = rng.sample(_ELITE_SQUAD_POOL, k=elites_n)
-        heavies = rng.sample(_HEAVY_SIEGE_POOL, k=max(2, (size - elites_n) // 2 + 1))
-        rest_pool = [k for k in std_order if k not in elites and k not in heavies]
-        rest = rng.sample(rest_pool, k=max(0, size - len(elites) - len(heavies)))
-        squad = elites + heavies + rest
-        rng.shuffle(squad)
-        return squad[:size]
-
-    if is_miniboss:
-        size = min(12, 7 + min(5, level_num // 55))
-        elites = rng.sample(_ELITE_SQUAD_POOL, k=min(4, 2 + level_num // 120))
-        heavies = rng.sample(_HEAVY_SIEGE_POOL, k=max(2, (size - len(elites)) // 2))
-        rest_pool = [k for k in std_order if k not in elites and k not in heavies]
-        rest = rng.sample(rest_pool, k=max(0, size - len(elites) - len(heavies)))
-        squad = elites + heavies + rest
-        rng.shuffle(squad)
-        return squad[:size]
-
-    size = min(12, 6 + min(6, level_num // 45))
-    elites = rng.sample(_ELITE_SQUAD_POOL, k=min(3, 1 + level_num // 110))
-    rest_pool = [k for k in std_order if k not in elites]
-    rest = rng.sample(rest_pool, k=max(0, size - len(elites)))
-    squad = elites + rest
-    rng.shuffle(squad)
-    return squad[:size]
+    # Build a prioritized candidate pool (elites/heavies first on Boss/Mini-Boss), then fill up to 12 pts cleanly
+    elites = rng.sample(_ELITE_SQUAD_POOL, k=min(2 if (is_boss or is_miniboss) else 1, len(_ELITE_SQUAD_POOL)))
+    rest = [k for k in std_order if k not in elites]
+    rng.shuffle(rest)
+    ordered = elites + rest
+    out: list[str] = []
+    pts = 0
+    for k in ordered:
+        c = get_bird_points(k)
+        if pts + c <= SQUAD_MAX_POINTS:
+            out.append(k)
+            pts += c
+        if pts >= SQUAD_MAX_POINTS:
+            break
+    return out or build_random_squad_for_budget(SQUAD_MAX_POINTS, std_order, rng=rng)
 
 
 def _build_boss_arena_level(
@@ -800,7 +788,7 @@ def _build_level_1() -> Level:
         theme="meadow", chapter=get_campaign_chapter_name(1), castle_era="Wooden Outpost", stories=2,
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(1), boss_damage_scale=1.0,
-        birds=["gojo", "sukuna", "yami", "yuno", "asta", "noelle"],
+        birds=["gojo", "aether", "silver"],
         blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(32000, 48000, 64000),
     )
 
@@ -840,7 +828,7 @@ def _build_level_2() -> Level:
         theme="frost", chapter=get_campaign_chapter_name(2), castle_era="Crystal Spire", stories=3,
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(2), boss_damage_scale=1.0,
-        birds=["seraph", "pearl", "saffron", "pink", "athena", "frost"],
+        birds=["seraph", "frost", "pink", "saffron"],
         blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(38000, 56000, 74000),
     )
 
@@ -881,7 +869,7 @@ def _build_level_3() -> Level:
         theme="sunset", chapter=get_campaign_chapter_name(3), castle_era="Stone Gatehouse", stories=3,
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(3), boss_damage_scale=1.0,
-        birds=["hades", "chronos", "silver", "amber", "coral", "crimson"],
+        birds=["hades", "silver", "amber", "coral"],
         blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(46000, 68000, 90000),
     )
 
@@ -924,7 +912,7 @@ def _build_level_4() -> Level:
         theme="frost", chapter=get_campaign_chapter_name(4), castle_era="Fortified Keep", stories=4,
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(4), boss_damage_scale=1.0,
-        birds=["cyan", "sapphire", "teal", "seraph", "olive", "ruby", "solaris"],
+        birds=["solaris", "sapphire", "cyan"],
         blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(56000, 82000, 108000),
     )
 
@@ -1433,7 +1421,7 @@ _LEGACY_BIRD_MAP: dict[str, str] = {
 
 
 def get_fresh_save_data() -> dict:
-    """Return a clean brand-new zero-score save profile (all 6 Collab Birds owned by default, 5-pt starter squad)."""
+    """Return a clean brand-new zero-score save profile (all 6 Collab Birds owned by default, 12-pt starter squad)."""
     default_potions = {k: (1 if k in ("fury_elixir", "armor_shatter") else 0) for k in POTION_ORDER}
     all_collabs = list(LIMITED_CHARACTER_KEYS)
     return {
@@ -1441,8 +1429,8 @@ def get_fresh_save_data() -> dict:
         "campaign_scores": {},
         "endless_best_wave": 0,
         "endless_best_score": 0,
-        "campaign_squad": ["gojo"],  # 5 pts on Lv 1, zero duplicates!
-        "endless_squad": ["gojo"],   # 5 pts on Wave 1, zero duplicates!
+        "campaign_squad": ["gojo", "aether", "silver"],  # 5 + 4 + 3 = 12 pts, zero duplicates!
+        "endless_squad": ["gojo", "aether", "silver"],   # 5 + 4 + 3 = 12 pts, zero duplicates!
         "gold": STARTER_GOLD,
         "emeralds": STARTER_EMERALDS,
         "owned_slingshots": ["royal_oak"],
@@ -1469,15 +1457,11 @@ def load_save_data() -> dict:
                 if ck not in unlocked_lim:
                     unlocked_lim.append(ck)
 
+            avail_all = [k for k in BIRD_ORDER if k not in LIMITED_CHARACTER_KEYS or k in unlocked_lim]
+
             def _dedup_valid(raw_list: list) -> list[str]:
                 mapped = [_LEGACY_BIRD_MAP.get(k, k) for k in raw_list]
-                seen: set[str] = set()
-                out: list[str] = []
-                for k in mapped:
-                    if k in BIRD_ORDER and k not in seen and (k not in LIMITED_CHARACTER_KEYS or k in unlocked_lim):
-                        out.append(k)
-                        seen.add(k)
-                return out
+                return sanitize_squad_for_budget(mapped, SQUAD_MAX_POINTS, avail_all)
 
             endless_sq = _dedup_valid(raw.get("endless_squad", default["endless_squad"]))
             camp_sq = _dedup_valid(raw.get("campaign_squad", endless_sq or default["campaign_squad"]))

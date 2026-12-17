@@ -2650,7 +2650,7 @@ class UIManager:
             (f"Unused Birds Bonus ({unused_birds} x 10,000)", f"+{bonus_score:,}", (152, 248, 146)),
         ]
         if mode == "endless":
-            bonus_lbl = f"+{next_wave_bonus_birds * 2} Bonus Pts on Wave {level.number + 1}!" if next_wave_bonus_birds > 0 else f"Wave {level.number + 1} Castle Awaits!"
+            bonus_lbl = f"Wave {level.number + 1} Castle Awaits! (12 PTS Budget)"
             rows.append(("Endless Streak", bonus_lbl, (176, 228, 255)))
         for i, (lbl, val, col) in enumerate(rows):
             ry = box.y + 12 + i * 28
