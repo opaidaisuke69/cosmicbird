@@ -28,8 +28,8 @@ version = 1.0
 # Compiles Python 3 + Pygame (SDL2) + Pymunk (Chipmunk2D via CFFI) with zero code changes!
 requirements = python3,pygame,pymunk,cffi,pycparser,setuptools,libffi
 
-# (str) Supported orientation (landscape matches the 1280x720 Cosmic Birds arena)
-orientation = landscape
+# (str) Supported orientation (locked strictly to Landscape / Reverse-Landscape — NO portrait!)
+orientation = landscape, landscape-reverse
 
 # (bool) Indicate if the application should be fullscreen or not
 fullscreen = 1

@@ -20,6 +20,8 @@ from constants import (
     UI_PANEL_BORDER,
     UI_RED,
     WHITE,
+    IS_ANDROID,
+    fast_convert_alpha,
     filter_birds_by_tier,
     get_bird_points,
     get_bird_tier,
@@ -57,6 +59,41 @@ from slingshot_skins import draw_slingshot_skin_preview, get_slingshot_skin
 from wall_designs import get_wall_design, get_wall_design_id_for_level
 
 
+# Bounded procedural UI sprite caches (100% identical visuals, zero per-frame SRCALPHA/BLEND_RGBA_MIN churn!)
+_BTN_BODY_CACHE: dict[tuple, pygame.Surface] = {}
+_BTN_GLOW_CACHE: dict[tuple, pygame.Surface] = {}
+_PANEL_CACHE: dict[tuple, pygame.Surface] = {}
+_CARD_BODY_CACHE: dict[tuple, pygame.Surface] = {}
+_CARD_GLOW_CACHE: dict[tuple, pygame.Surface] = {}
+_STAR_GLOW_CACHE: dict[int, pygame.Surface] = {}
+_VEIL_CACHE: dict[int, pygame.Surface] = {}
+_BLOOM_CACHE: dict[tuple[int, int, int], pygame.Surface] = {}
+_HALO_BASE_CACHE: dict[tuple[int, tuple[int, int, int]], pygame.Surface] = {}
+_SHINE_STRIP_CACHE: dict[tuple[int, int, int], pygame.Surface] = {}
+_RAY_HALF_SURF: pygame.Surface | None = None
+_RAY_FULL_SURF: pygame.Surface | None = None
+_RAY_LAST_KEY: tuple | None = None
+
+
+def _cache_put(cache: dict, key: tuple, val: pygame.Surface, limit: int = 240) -> pygame.Surface:
+    if len(cache) >= limit:
+        for old_k in list(cache.keys())[: max(1, limit // 4)]:
+            cache.pop(old_k, None)
+    cache[key] = val
+    return val
+
+
+def _get_shine_strip(height: int, width: int, alpha: int) -> pygame.Surface:
+    key = (height, width, alpha)
+    cached = _SHINE_STRIP_CACHE.get(key)
+    if cached is not None:
+        return cached
+    sw = width + 44
+    s = pygame.Surface((sw, max(2, height)), pygame.SRCALPHA)
+    pygame.draw.polygon(s, (255, 252, 228, alpha), [(36, 0), (36 + width, 0), (width, height), (0, height)])
+    return _cache_put(_SHINE_STRIP_CACHE, key, fast_convert_alpha(s), limit=64)
+
+
 class Button:
     """Godly forged-metallic beveled button with vertical gradient, liquid gloss, gold trim & hover glow."""
 
@@ -87,59 +124,72 @@ class Button:
     def draw(self, surface: pygame.Surface, mouse_pos: tuple[int, int], anim_time: float = 0.0) -> None:
         self.hovered = self.rect.collidepoint(mouse_pos)
         base = self.color
-        top_c = tuple(min(255, c + (38 if self.hovered else 22)) for c in base)
-        bot_c = tuple(max(0, c - (26 if self.hovered else 42)) for c in base)
         lip_c = tuple(max(0, c - 72) for c in base)
         border_c = GOLD if (self.hovered or self.gold_trim) else tuple(max(0, c - 48) for c in base)
         rad = 11 if self.rect.h >= 34 else 8
 
         r = self.rect.move(0, -2 if self.hovered else 0)
-        # Soft outer hover radiance + crisp 3D shadow lip
+        # Soft outer hover radiance (cached!) + crisp 3D shadow lip
         if self.hovered:
-            gl = pygame.Surface((r.w + 14, r.h + 14), pygame.SRCALPHA)
-            pygame.draw.rect(gl, (*GOLD, 54), (0, 0, r.w + 14, r.h + 14), 5, border_radius=rad + 4)
+            gk = (r.w, r.h, rad)
+            gl = _BTN_GLOW_CACHE.get(gk)
+            if gl is None:
+                gl_raw = pygame.Surface((r.w + 14, r.h + 14), pygame.SRCALPHA)
+                pygame.draw.rect(gl_raw, (*GOLD, 54), (0, 0, r.w + 14, r.h + 14), 5, border_radius=rad + 4)
+                gl = _cache_put(_BTN_GLOW_CACHE, gk, fast_convert_alpha(gl_raw), limit=120)
             surface.blit(gl, (r.x - 7, r.y - 7))
         pygame.draw.rect(surface, (8, 6, 16), r.move(0, 4), border_radius=rad)
         pygame.draw.rect(surface, lip_c, r.move(0, 2), border_radius=rad)
 
-        # Smooth 8-band metallic vertical gradient clipped cleanly to rounded rect
-        bs = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-        bands = 8
-        bh = max(1, (r.h + bands - 1) // bands)
-        for bi in range(bands):
-            t = bi / max(1, bands - 1)
-            cr = int(top_c[0] * (1.0 - t) + bot_c[0] * t)
-            cg = int(top_c[1] * (1.0 - t) + bot_c[1] * t)
-            cb = int(top_c[2] * (1.0 - t) + bot_c[2] * t)
-            pygame.draw.rect(bs, (cr, cg, cb, 255), (0, bi * bh, r.w, bh + 1))
+        # Cached 8-band metallic vertical gradient + liquid top gloss + inner bevel
+        bk = (r.w, r.h, base, self.hovered, rad)
+        bs = _BTN_BODY_CACHE.get(bk)
+        if bs is None:
+            top_c = tuple(min(255, c + (38 if self.hovered else 22)) for c in base)
+            bot_c = tuple(max(0, c - (26 if self.hovered else 42)) for c in base)
+            raw = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+            bands = 8
+            bh = max(1, (r.h + bands - 1) // bands)
+            for bi in range(bands):
+                t = bi / max(1, bands - 1)
+                cr = int(top_c[0] * (1.0 - t) + bot_c[0] * t)
+                cg = int(top_c[1] * (1.0 - t) + bot_c[1] * t)
+                cb = int(top_c[2] * (1.0 - t) + bot_c[2] * t)
+                pygame.draw.rect(raw, (cr, cg, cb, 255), (0, bi * bh, r.w, bh + 1))
+            gl_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+            pygame.draw.rect(
+                gl_s,
+                (255, 252, 232, 74 if self.hovered else 50),
+                (3, 2, max(2, r.w - 6), max(5, int(r.h * 0.36))),
+                border_radius=max(3, rad - 3),
+            )
+            raw.blit(gl_s, (0, 0))
+            mask = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, r.w, r.h), border_radius=rad)
+            raw.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            if r.w > 12 and r.h > 14:
+                pygame.draw.rect(raw, (255, 246, 200, 96 if self.hovered else 54), (2, 2, r.w - 4, r.h - 4), 1, border_radius=max(3, rad - 2))
+            bs = _cache_put(_BTN_BODY_CACHE, bk, fast_convert_alpha(raw), limit=220)
+        surface.blit(bs, r.topleft)
 
-        # Liquid glass top gloss + optional animated sheen sweep (blitted cleanly via SRCALPHA!)
-        gl_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-        pygame.draw.rect(gl_s, (255, 252, 232, 74 if self.hovered else 50), (3, 2, max(2, r.w - 6), max(5, int(r.h * 0.36))), border_radius=max(3, rad - 3))
         if self.shine or self.hovered:
             sp = ((anim_time * 0.85) if anim_time > 0.0 else 0.38) % 1.65
             if sp < 1.0:
                 sx = int(-48 + (r.w + 96) * sp)
-                pygame.draw.polygon(gl_s, (255, 252, 224, 62), [(sx, 0), (sx + 24, 0), (sx - 8, r.h), (sx - 32, r.h)])
-        bs.blit(gl_s, (0, 0))
+                strip = _get_shine_strip(r.h, 24, 62)
+                prev_clip = surface.get_clip()
+                surface.set_clip(prev_clip.clip(r.inflate(-4, -4)))
+                surface.blit(strip, (r.x + sx - 36, r.y))
+                surface.set_clip(prev_clip)
 
-        mask = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, r.w, r.h), border_radius=rad)
-        bs.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-        surface.blit(bs, r.topleft)
-
-        # Forged metallic border + hairline inner bevel
+        # Forged metallic border
         pygame.draw.rect(surface, (255, 244, 178) if self.hovered else border_c, r, 2, border_radius=rad)
-        if r.w > 12 and r.h > 14:
-            hi = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-            pygame.draw.rect(hi, (255, 246, 200, 96 if self.hovered else 54), (2, 2, r.w - 4, r.h - 4), 1, border_radius=max(3, rad - 2))
-            surface.blit(hi, r.topleft)
 
         if self.label:
             txt = render_outlined_text(self.label, get_font(self.font_size, bold=True), WHITE, outline_color=(16, 12, 22), outline_width=2)
             if self.sublabel:
                 surface.blit(txt, txt.get_rect(center=(r.centerx, r.centery - 11)))
-                sub = get_font(max(12, self.font_size - 11), bold=True).render(self.sublabel, True, (255, 246, 212))
+                sub = render_outlined_text(self.sublabel, get_font(max(12, self.font_size - 11), bold=True), (255, 246, 212), outline_width=0)
                 surface.blit(sub, sub.get_rect(center=(r.centerx, r.centery + 15)))
             else:
                 surface.blit(txt, txt.get_rect(center=r.center))
@@ -152,17 +202,20 @@ def draw_panel(
     radius: int = 16,
     border_col: tuple[int, int, int] | None = None,
 ) -> None:
-    """Render a royal obsidian-gold beveled glass panel with subtle top sheen."""
-    panel = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
-    pygame.draw.rect(panel, (18, 16, 32, alpha), (0, 0, rect.w, rect.h), border_radius=radius)
-    # Subtle warm upper atmospheric sheen inside panel
-    sh = pygame.Surface((rect.w, max(6, rect.h // 3)), pygame.SRCALPHA)
-    pygame.draw.rect(sh, (255, 232, 168, 16), (3, 2, max(2, rect.w - 6), max(4, rect.h // 3 - 2)), border_radius=max(4, radius - 3))
-    panel.blit(sh, (0, 0))
+    """Render a royal obsidian-gold beveled glass panel with subtle top sheen (cached!)."""
     bc = border_col if border_col is not None else (178, 138, 52)
-    pygame.draw.rect(panel, (*bc, 195), (0, 0, rect.w, rect.h), 2, border_radius=radius)
-    if rect.w > 12 and rect.h > 12:
-        pygame.draw.rect(panel, (255, 240, 186, 48), (3, 3, rect.w - 6, rect.h - 6), 1, border_radius=max(4, radius - 2))
+    pk = (rect.w, rect.h, alpha, radius, bc)
+    panel = _PANEL_CACHE.get(pk)
+    if panel is None:
+        raw = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
+        pygame.draw.rect(raw, (18, 16, 32, alpha), (0, 0, rect.w, rect.h), border_radius=radius)
+        sh = pygame.Surface((rect.w, max(6, rect.h // 3)), pygame.SRCALPHA)
+        pygame.draw.rect(sh, (255, 232, 168, 16), (3, 2, max(2, rect.w - 6), max(4, rect.h // 3 - 2)), border_radius=max(4, radius - 3))
+        raw.blit(sh, (0, 0))
+        pygame.draw.rect(raw, (*bc, 195), (0, 0, rect.w, rect.h), 2, border_radius=radius)
+        if rect.w > 12 and rect.h > 12:
+            pygame.draw.rect(raw, (255, 240, 186, 48), (3, 3, rect.w - 6, rect.h - 6), 1, border_radius=max(4, radius - 2))
+        panel = _cache_put(_PANEL_CACHE, pk, fast_convert_alpha(raw), limit=160)
     surface.blit(panel, rect.topleft)
 
 
@@ -175,46 +228,76 @@ def draw_godly_backdrop(
     darkness: int = 198,
     rays: bool = True,
 ) -> None:
-    """Draw the unified Godly Celestial Golden Backdrop: obsidian vignette, volumetric rotating rays, rising stardust & gold rim."""
-    veil = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-    bands = 10
-    bh = SCREEN_HEIGHT // bands + 1
-    for bi in range(bands):
-        t = bi / max(1, bands - 1)
-        alp = max(110, min(242, int(darkness - 24 * math.sin(t * math.pi) + 28 * t)))
-        pygame.draw.rect(veil, (11, 10, 24, alp), (0, bi * bh, SCREEN_WIDTH, bh))
+    """Draw the unified Godly Celestial Golden Backdrop (cached veil & bloom + half-res reusable volumetric rays!)."""
+    global _RAY_HALF_SURF, _RAY_FULL_SURF, _RAY_LAST_KEY
 
-    surface.blit(veil, (0, 0))
+    # 1. Cached dark obsidian gradient veil (zero per-frame 1280x720 allocation!)
+    veil = _VEIL_CACHE.get(darkness)
+    if veil is None:
+        v_raw = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        bands = 10
+        bh = SCREEN_HEIGHT // bands + 1
+        for bi in range(bands):
+            t = bi / max(1, bands - 1)
+            alp = max(110, min(242, int(darkness - 24 * math.sin(t * math.pi) + 28 * t)))
+            pygame.draw.rect(v_raw, (11, 10, 24, alp), (0, bi * bh, SCREEN_WIDTH, bh))
+        veil = _cache_put(_VEIL_CACHE, darkness, fast_convert_alpha(v_raw), limit=24)
 
-    # Draw volumetric god-rays, solar bloom & sparkles on a SEPARATE SRCALPHA layer so they ADD warm golden glow cleanly over the dark veil!
-    fx = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+    # 2. Composite veil + volumetric god-rays + solar bloom into ONE cached surface (1 blit/frame instead of 3!)
     if rays:
         rcx, rcy = ray_center
-        for ri in range(12):
-            ang = anim_time * 0.14 + ri * (math.tau / 12.0)
-            a1, a2 = ang - 0.085, ang + 0.085
-            rlen = 840
-            pygame.draw.polygon(
-                fx,
-                (*accent, 22 if ri % 2 == 0 else 12),
-                [(rcx, rcy), (rcx + math.cos(a1) * rlen, rcy + math.sin(a1) * rlen), (rcx + math.cos(a2) * rlen, rcy + math.sin(a2) * rlen)],
-            )
-        pygame.draw.circle(fx, (*accent, 34), (rcx, rcy), 215)
-        pygame.draw.circle(fx, (255, 242, 174, 28), (rcx, rcy), 120)
+        hw, hh = SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2
+        if _RAY_HALF_SURF is None:
+            _RAY_HALF_SURF = pygame.Surface((hw, hh), pygame.SRCALPHA)
+            _RAY_FULL_SURF = fast_convert_alpha(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA))
+        ray_hz = 10.0 if IS_ANDROID else 15.0
+        t_tick = int(anim_time * ray_hz)
+        ray_key = (accent, rcx, rcy, darkness, t_tick)
+        if ray_key != _RAY_LAST_KEY:
+            _RAY_LAST_KEY = ray_key
+            _RAY_HALF_SURF.fill((0, 0, 0, 0))
+            hcx, hcy = rcx * 0.5, rcy * 0.5
+            ang_base = (t_tick / ray_hz) * 0.14
+            rlen = 420.0
+            for ri in range(12):
+                ang = ang_base + ri * (math.tau / 12.0)
+                a1, a2 = ang - 0.085, ang + 0.085
+                pygame.draw.polygon(
+                    _RAY_HALF_SURF,
+                    (*accent, 22 if ri % 2 == 0 else 12),
+                    [(hcx, hcy), (hcx + math.cos(a1) * rlen, hcy + math.sin(a1) * rlen), (hcx + math.cos(a2) * rlen, hcy + math.sin(a2) * rlen)],
+                )
+            _RAY_FULL_SURF.fill((0, 0, 0, 0))
+            _RAY_FULL_SURF.blit(veil, (0, 0))
+            scaled_rays = pygame.transform.scale(_RAY_HALF_SURF, (SCREEN_WIDTH, SCREEN_HEIGHT))
+            _RAY_FULL_SURF.blit(scaled_rays, (0, 0))
+            bloom = _BLOOM_CACHE.get(accent)
+            if bloom is None:
+                b_raw = pygame.Surface((440, 440), pygame.SRCALPHA)
+                pygame.draw.circle(b_raw, (*accent, 34), (220, 220), 215)
+                pygame.draw.circle(b_raw, (255, 242, 174, 28), (220, 220), 120)
+                bloom = _cache_put(_BLOOM_CACHE, accent, fast_convert_alpha(b_raw), limit=24)
+            _RAY_FULL_SURF.blit(bloom, (rcx - 220, rcy - 220))
+        surface.blit(_RAY_FULL_SURF, (0, 0))
+    else:
+        surface.blit(veil, (0, 0))
 
-    for si in range(stars):
+    # 3. Rising golden stardust drawn directly onto surface (tiny 2-3px motes need zero 3.7MB SRCALPHA copy!)
+    star_cnt = max(14, stars // 2) if IS_ANDROID else stars
+    for si in range(star_cnt):
         seed = si * 137.5
         mx = int((seed * 19.3 + math.sin(anim_time * 0.72 + si) * 26.0) % SCREEN_WIDTH)
         my = int(SCREEN_HEIGHT - ((anim_time * (18.0 + (si % 5) * 6.5) + seed * 7.3) % SCREEN_HEIGHT))
         tw = 0.45 + 0.55 * math.sin(anim_time * 3.4 + si * 1.15)
-        alp = int(68 + 150 * tw)
-        col = (255, 236, 142, alp) if si % 3 else (*accent, alp)
-        pygame.draw.circle(fx, col, (mx, my), 2 if si % 3 else 3)
+        f = 0.35 + 0.65 * tw
+        base_c = (255, 236, 142) if si % 3 else accent
+        col = (int(base_c[0] * f), int(base_c[1] * f), int(base_c[2] * f))
+        pygame.draw.circle(surface, col, (mx, my), 2 if si % 3 else 3)
         if si % 5 == 0 and tw > 0.72:
-            pygame.draw.line(fx, (255, 250, 214, alp), (mx - 6, my), (mx + 6, my), 1)
-            pygame.draw.line(fx, (255, 250, 214, alp), (mx, my - 6), (mx, my + 6), 1)
+            sc = (int(255 * f), int(250 * f), int(214 * f))
+            pygame.draw.line(surface, sc, (mx - 6, my), (mx + 6, my), 1)
+            pygame.draw.line(surface, sc, (mx, my - 6), (mx, my + 6), 1)
 
-    surface.blit(fx, (0, 0))
     pygame.draw.rect(surface, (172, 130, 38), (7, 7, SCREEN_WIDTH - 14, SCREEN_HEIGHT - 14), 1, border_radius=14)
 
 
@@ -228,20 +311,25 @@ def draw_rotating_halo(
     spokes: int = 10,
     speed: float = 0.85,
 ) -> None:
-    """Draw a lightweight rotating golden/elemental celestial ring behind portraits and emblems."""
+    """Draw a lightweight rotating golden/elemental celestial ring behind portraits and emblems (cached halo base!)."""
     r = int(round(radius))
-    sz = r * 2 + 24
-    c = sz // 2
-    hs = pygame.Surface((sz, sz), pygame.SRCALPHA)
-    pygame.draw.circle(hs, (*color, 30), (c, c), r + 8)
-    pygame.draw.circle(hs, (*color, 135), (c, c), r, 2)
-    pygame.draw.circle(hs, (255, 244, 186, 86), (c, c), max(4, r - 6), 1)
+    hk = (r, color)
+    hs = _HALO_BASE_CACHE.get(hk)
+    c = r + 12
+    if hs is None:
+        sz = r * 2 + 24
+        raw = pygame.Surface((sz, sz), pygame.SRCALPHA)
+        pygame.draw.circle(raw, (*color, 30), (c, c), r + 8)
+        pygame.draw.circle(raw, (*color, 135), (c, c), r, 2)
+        pygame.draw.circle(raw, (255, 244, 186, 86), (c, c), max(4, r - 6), 1)
+        hs = _cache_put(_HALO_BASE_CACHE, hk, fast_convert_alpha(raw), limit=96)
+    surface.blit(hs, (int(cx - c), int(cy - c)))
     for k in range(spokes):
         a = anim_time * speed + k * (math.tau / spokes)
-        p0 = (c + math.cos(a) * (r - 4), c + math.sin(a) * (r - 4))
-        p1 = (c + math.cos(a) * (r + 5), c + math.sin(a) * (r + 5))
-        pygame.draw.line(hs, (255, 242, 174, 165) if k % 2 == 0 else (*color, 155), p0, p1, 2)
-    surface.blit(hs, (int(cx - c), int(cy - c)))
+        ca, sa = math.cos(a), math.sin(a)
+        p0 = (cx + ca * (r - 4), cy + sa * (r - 4))
+        p1 = (cx + ca * (r + 5), cy + sa * (r + 5))
+        pygame.draw.line(surface, (255, 242, 174) if k % 2 == 0 else color, p0, p1, 2)
 
 
 def draw_animated_energy_bar(
@@ -256,29 +344,29 @@ def draw_animated_energy_bar(
     segments: int = 4,
     radius: int = 6,
 ) -> None:
-    """Draw a glossy beveled progress/HP gauge with smooth animated flowing highlight wave."""
+    """Draw a glossy beveled progress/HP gauge with smooth animated flowing highlight wave (zero SRCALPHA churn!)."""
     ratio = max(0.0, min(1.0, float(ratio)))
     trail_ratio = max(ratio, min(1.0, float(trail_ratio)))
     pygame.draw.rect(surface, (20, 14, 28), rect, border_radius=radius)
+    inner_rad = max(2, radius - 1)
     if trail_ratio > ratio + 0.004:
         tw = max(2, int((rect.w - 2) * trail_ratio))
-        pygame.draw.rect(surface, (255, 232, 138), (rect.x + 1, rect.y + 1, tw, rect.h - 2), border_radius=max(2, radius - 1))
+        pygame.draw.rect(surface, (255, 232, 138), (rect.x + 1, rect.y + 1, tw, rect.h - 2), border_radius=inner_rad)
     if ratio > 0.0:
         fw = max(3, int((rect.w - 2) * ratio))
         fh = max(3, rect.h - 2)
-        bar_s = pygame.Surface((fw, fh), pygame.SRCALPHA)
-        pygame.draw.rect(bar_s, (*fill_bot, 255), (0, 0, fw, fh), border_radius=max(2, radius - 1))
-        pygame.draw.rect(bar_s, (*fill_top, 255), (0, 0, fw, max(2, fh // 2 + 1)), border_radius=max(2, radius - 1))
-        # Animated flowing sheen band gliding continuously along the filled gauge!
-        sh_s = pygame.Surface((fw, fh), pygame.SRCALPHA)
-        pygame.draw.rect(sh_s, (255, 255, 255, 76), (1, 1, max(1, fw - 2), max(2, fh // 3)), border_radius=2)
+        fill_r = pygame.Rect(rect.x + 1, rect.y + 1, fw, fh)
+        pygame.draw.rect(surface, fill_bot, fill_r, border_radius=inner_rad)
+        pygame.draw.rect(surface, fill_top, (fill_r.x, fill_r.y, fw, max(2, fh // 2 + 1)), border_radius=inner_rad)
+        hi_col = (min(255, fill_top[0] + 55), min(255, fill_top[1] + 55), min(255, fill_top[2] + 55))
+        pygame.draw.rect(surface, hi_col, (fill_r.x + 2, fill_r.y + 1, max(1, fw - 4), max(2, fh // 3)), border_radius=2)
         sx = int(((anim_time * 125.0) % (rect.w + 90)) - 45)
-        pygame.draw.polygon(sh_s, (255, 255, 240, 92), [(sx, 0), (sx + 26, 0), (sx + 10, fh), (sx - 16, fh)])
-        bar_s.blit(sh_s, (0, 0))
-        mask = pygame.Surface((fw, fh), pygame.SRCALPHA)
-        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, fw, fh), border_radius=max(2, radius - 1))
-        bar_s.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-        surface.blit(bar_s, (rect.x + 1, rect.y + 1))
+        if -30 <= sx <= fw + 20:
+            strip = _get_shine_strip(fh, 24, 90)
+            prev_clip = surface.get_clip()
+            surface.set_clip(prev_clip.clip(fill_r))
+            surface.blit(strip, (fill_r.x + sx - 36, fill_r.y))
+            surface.set_clip(prev_clip)
     if segments > 1:
         for si in range(1, segments):
             qx = rect.x + int(rect.w * (si / float(segments)))
@@ -299,7 +387,6 @@ def draw_godly_header_banner(
     """Draw a sculpted golden winged header crest with animated diamond accents & ribbon subtitle."""
     t_surf = render_outlined_text(title, get_font(title_size, bold=True), accent, outline_color=(24, 14, 8), outline_width=3)
     tr = t_surf.get_rect(center=(cx, y))
-    # Subtle golden wing bars flanking the title
     wing_gap = tr.w // 2 + 16
     for side in (-1, 1):
         wx0 = cx + side * wing_gap
@@ -334,9 +421,12 @@ def draw_star(
         pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
 
     if filled:
-        g_rad = int(r_out * 1.20)
-        glow = pygame.Surface((g_rad * 2 + 4, g_rad * 2 + 4), pygame.SRCALPHA)
-        pygame.draw.circle(glow, (255, 224, 82, 46), (g_rad + 2, g_rad + 2), g_rad)
+        g_rad = max(2, int(r_out * 1.20))
+        glow = _STAR_GLOW_CACHE.get(g_rad)
+        if glow is None:
+            raw = pygame.Surface((g_rad * 2 + 4, g_rad * 2 + 4), pygame.SRCALPHA)
+            pygame.draw.circle(raw, (255, 224, 82, 46), (g_rad + 2, g_rad + 2), g_rad)
+            glow = _cache_put(_STAR_GLOW_CACHE, g_rad, fast_convert_alpha(raw), limit=64)
         surface.blit(glow, (int(cx - g_rad - 2), int(cy - g_rad - 2)))
         pygame.draw.polygon(surface, GOLD, pts)
         inner_pts = [(cx + (px - cx) * 0.58, cy + (py - cy) * 0.58 - 1) for px, py in pts]
@@ -359,51 +449,60 @@ def _draw_golden_card(
     radius: int = 16,
     alpha: int = 248,
 ) -> pygame.Rect:
-    """Render a beveled 3D forged-gold AAA game button/card with vertical gradient, shadow lip & specular sweep."""
+    """Render a beveled 3D forged-gold AAA game button/card (cached metallic body + clipped animated shine!)."""
     r = rect.move(0, -3 if hovered else 0)
     # Deep grounded drop shadow + metallic bottom bevel lip
     pygame.draw.rect(surface, (8, 6, 14), r.move(0, 6), border_radius=radius)
     lip_col = tuple(max(0, c - 68) for c in bot_col)
     pygame.draw.rect(surface, lip_col, r.move(0, 3), border_radius=radius)
 
-    # Smooth vertical metallic gradient body (12 horizontal bands clipped via SRCALPHA mask)
-    card_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-    bands = 14
-    bh = max(1, (r.h + bands - 1) // bands)
-    boost = 22 if hovered else 0
-    for bi in range(bands):
-        t = bi / max(1, bands - 1)
-        cr = min(255, int(top_col[0] * (1.0 - t) + bot_col[0] * t) + boost)
-        cg = min(255, int(top_col[1] * (1.0 - t) + bot_col[1] * t) + boost)
-        cb = min(255, int(top_col[2] * (1.0 - t) + bot_col[2] * t) + boost)
-        pygame.draw.rect(card_s, (cr, cg, cb, alpha), (0, bi * bh, r.w, bh + 1))
+    # Cached smooth 14-band vertical metallic gradient + top liquid glass sheen clipped to rounded rect
+    ck = (r.w, r.h, top_col, bot_col, hovered, radius, alpha)
+    card_s = _CARD_BODY_CACHE.get(ck)
+    if card_s is None:
+        raw = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+        bands = 14
+        bh = max(1, (r.h + bands - 1) // bands)
+        boost = 22 if hovered else 0
+        for bi in range(bands):
+            t = bi / max(1, bands - 1)
+            cr = min(255, int(top_col[0] * (1.0 - t) + bot_col[0] * t) + boost)
+            cg = min(255, int(top_col[1] * (1.0 - t) + bot_col[1] * t) + boost)
+            cb = min(255, int(top_col[2] * (1.0 - t) + bot_col[2] * t) + boost)
+            pygame.draw.rect(raw, (cr, cg, cb, alpha), (0, bi * bh, r.w, bh + 1))
 
-    # Top inner liquid gloss strip (crisp bright glass on buttons, silky subtle sheen on tall dark panels!)
-    is_tall_panel = r.h >= 220
-    gloss_h = min(42, max(16, int(r.h * 0.14))) if is_tall_panel else max(8, int(r.h * 0.34))
-    gloss_a = 20 if is_tall_panel else (72 if hovered else 52)
-    gloss_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-    pygame.draw.rect(gloss_s, (255, 252, 228, gloss_a), (4, 3, r.w - 8, gloss_h), border_radius=max(4, radius - 4))
+        is_tall_panel = r.h >= 220
+        gloss_h = min(42, max(16, int(r.h * 0.14))) if is_tall_panel else max(8, int(r.h * 0.34))
+        gloss_a = 20 if is_tall_panel else (72 if hovered else 52)
+        gloss_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+        pygame.draw.rect(gloss_s, (255, 252, 228, gloss_a), (4, 3, max(2, r.w - 8), gloss_h), border_radius=max(4, radius - 4))
+        raw.blit(gloss_s, (0, 0))
 
-    # Animated diagonal champagne-gold specular sheen sweep!
+        mask_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+        pygame.draw.rect(mask_s, (255, 255, 255, 255), (0, 0, r.w, r.h), border_radius=radius)
+        raw.blit(mask_s, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        card_s = _cache_put(_CARD_BODY_CACHE, ck, fast_convert_alpha(raw), limit=260)
+    surface.blit(card_s, r.topleft)
+
+    # Animated diagonal champagne-gold specular sheen sweep (cached strip clipped to card!)
     if shine:
         sweep_p = (anim_time * 0.52) % 1.85
         if sweep_p < 1.0:
             sx = int(-80 + (r.w + 160) * sweep_p)
-            poly = [(sx, 0), (sx + 40, 0), (sx - 12, r.h), (sx - 52, r.h)]
-            pygame.draw.polygon(gloss_s, (255, 252, 232, 86 if hovered else 64), poly)
-    card_s.blit(gloss_s, (0, 0))
-
-    # Rounded mask clip
-    mask_s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-    pygame.draw.rect(mask_s, (255, 255, 255, 255), (0, 0, r.w, r.h), border_radius=radius)
-    card_s.blit(mask_s, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-    surface.blit(card_s, r.topleft)
+            strip = _get_shine_strip(r.h, 40, 86 if hovered else 64)
+            prev_clip = surface.get_clip()
+            surface.set_clip(prev_clip.clip(r.inflate(-4, -4)))
+            surface.blit(strip, (r.x + sx - 40, r.y))
+            surface.set_clip(prev_clip)
 
     # Outer forged metallic border + crisp inner champagne highlight line
     if hovered:
-        glow_s = pygame.Surface((r.w + 16, r.h + 16), pygame.SRCALPHA)
-        pygame.draw.rect(glow_s, (*border_col, 62), (0, 0, r.w + 16, r.h + 16), 6, border_radius=radius + 4)
+        gk = (r.w, r.h, border_col, radius)
+        glow_s = _CARD_GLOW_CACHE.get(gk)
+        if glow_s is None:
+            g_raw = pygame.Surface((r.w + 16, r.h + 16), pygame.SRCALPHA)
+            pygame.draw.rect(g_raw, (*border_col, 62), (0, 0, r.w + 16, r.h + 16), 6, border_radius=radius + 4)
+            glow_s = _cache_put(_CARD_GLOW_CACHE, gk, fast_convert_alpha(g_raw), limit=120)
         surface.blit(glow_s, (r.x - 8, r.y - 8))
     pygame.draw.rect(surface, border_col, r, 3 if hovered else 2, border_radius=radius)
     inner_r = r.inflate(-6, -6)

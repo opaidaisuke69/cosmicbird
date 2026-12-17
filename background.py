@@ -6,7 +6,7 @@ import math
 import random
 import pygame
 
-from constants import GROUND_Y, SCREEN_HEIGHT, SCREEN_WIDTH, THEMES, WORLD_WIDTH
+from constants import GROUND_Y, SCREEN_HEIGHT, SCREEN_WIDTH, THEMES, WORLD_WIDTH, fast_convert
 
 
 class ParallaxBackground:
@@ -18,7 +18,7 @@ class ParallaxBackground:
         self.sky_surface = self._build_sky_surface(self.theme, dark_moon=False)
         self._black_moon_theme = THEMES["black_moon"]
         self._dark_sky_surface = self._build_sky_surface(self._black_moon_theme, dark_moon=True)
-        self._dark_bg_surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        self._dark_bg_surface = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
 
         rng = random.Random(42)
         self._night_stars: list[tuple[int, int, float, float]] = [
@@ -86,7 +86,7 @@ class ParallaxBackground:
                 pygame.draw.circle(glow_surf, (*glow_col, alpha), (130, 130), rad)
             pygame.draw.circle(glow_surf, (*theme["sun_color"], 240), (130, 130), 38)
             surf.blit(glow_surf, (sx - 130, sy - 130))
-        return surf
+        return fast_convert(surf)
 
     def _draw_dark_moon_celestial(self, surface: pygame.Surface, theme: dict, anim_time: float) -> None:
         """Draw twinkling night stars + colossal pitch-black DARK MOON replacing the normal sun/moon."""

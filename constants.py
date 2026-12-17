@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import pygame
+
+# Detect Android (python-for-android / Buildozer) runtime for mobile-tuned rendering & physics
+IS_ANDROID: bool = (
+    "ANDROID_ARGUMENT" in os.environ
+    or "ANDROID_PRIVATE" in os.environ
+    or "P4A_BOOTSTRAP" in os.environ
+)
 
 # Display & World Dimensions
 SCREEN_WIDTH = 1280
@@ -649,6 +657,28 @@ def build_random_squad_for_budget(
 
 
 _FONT_CACHE: dict[tuple[int, bool], pygame.font.Font] = {}
+_OUTLINED_TEXT_CACHE: dict[tuple[str, int, tuple[int, int, int], tuple[int, int, int], int], pygame.Surface] = {}
+_OUTLINED_TEXT_CACHE_MAX = 720
+
+
+def fast_convert(surf: pygame.Surface) -> pygame.Surface:
+    """Convert an opaque Surface to the active display pixel format for fast SDL2 NEON/SIMD blitting."""
+    if pygame.display.get_surface() is not None:
+        try:
+            return surf.convert()
+        except pygame.error:
+            pass
+    return surf
+
+
+def fast_convert_alpha(surf: pygame.Surface) -> pygame.Surface:
+    """Convert an alpha Surface to the active display pixel format for fast SDL2 NEON/SIMD alpha blitting."""
+    if pygame.display.get_surface() is not None:
+        try:
+            return surf.convert_alpha()
+        except pygame.error:
+            pass
+    return surf
 
 
 def get_font(size: int, bold: bool = False) -> pygame.font.Font:
@@ -675,16 +705,30 @@ def render_outlined_text(
     outline_color: tuple[int, int, int] = (18, 22, 30),
     outline_width: int = 2,
 ) -> pygame.Surface:
-    """Render readable text with a crisp dark outline."""
+    """Render readable text with a crisp dark outline (cached & display-format converted)."""
+    cache_key = (text, id(font), color, outline_color, outline_width)
+    cached = _OUTLINED_TEXT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    if len(_OUTLINED_TEXT_CACHE) >= _OUTLINED_TEXT_CACHE_MAX:
+        # Evict oldest quarter so hot HUD/title labels stay warm without thrashing
+        for old_k in list(_OUTLINED_TEXT_CACHE.keys())[: _OUTLINED_TEXT_CACHE_MAX // 4]:
+            _OUTLINED_TEXT_CACHE.pop(old_k, None)
+
     base = font.render(text, True, color)
     if outline_width <= 0:
-        return base
+        res = fast_convert_alpha(base)
+        _OUTLINED_TEXT_CACHE[cache_key] = res
+        return res
     w, h = base.get_size()
     surf = pygame.Surface((w + outline_width * 2, h + outline_width * 2), pygame.SRCALPHA)
     outline_surf = font.render(text, True, outline_color)
+    ow_sq = outline_width * outline_width + 1
     for dx in range(-outline_width, outline_width + 1):
         for dy in range(-outline_width, outline_width + 1):
-            if dx * dx + dy * dy <= outline_width * outline_width + 1:
+            if dx * dx + dy * dy <= ow_sq:
                 surf.blit(outline_surf, (dx + outline_width, dy + outline_width))
     surf.blit(base, (outline_width, outline_width))
-    return surf
+    res = fast_convert_alpha(surf)
+    _OUTLINED_TEXT_CACHE[cache_key] = res
+    return res

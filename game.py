@@ -18,6 +18,7 @@ from constants import (
     GOLD,
     GRAVITY,
     GROUND_Y,
+    IS_ANDROID,
     MATERIALS,
     MIN_COLLISION_IMPULSE,
     PHYSICS_SUBSTEPS,
@@ -30,6 +31,7 @@ from constants import (
     WORLD_WIDTH,
     BIRD_TIER_CATEGORIES,
     build_random_squad_for_budget,
+    fast_convert,
     filter_birds_by_tier,
     get_bird_points,
     get_bird_tier,
@@ -97,13 +99,13 @@ class Game:
             pygame.init()
         self.headless = headless
         saved = load_save_data()
-        self.is_fullscreen: bool = bool(saved.get("fullscreen", False))
+        self.is_fullscreen: bool = True if IS_ANDROID else bool(saved.get("fullscreen", False))
         if headless:
             self.screen = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
         else:
             pygame.display.set_caption("Cosmic Birds — Made by Edrian Magan")
             self._apply_display_mode(self.is_fullscreen)
-        self.world_surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        self.world_surface = fast_convert(pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT)))
         self.clock = pygame.time.Clock()
         self.running = True
 
@@ -274,11 +276,15 @@ class Game:
         """Apply scaled Fullscreen or resizable Windowed display keeping exact 1280x720 logical coordinates!"""
         if self.headless:
             return
-        flags_try = (
-            (pygame.FULLSCREEN | pygame.SCALED, pygame.FULLSCREEN)
-            if fullscreen
-            else (pygame.RESIZABLE | pygame.SCALED, 0)
-        )
+        if IS_ANDROID:
+            # Lock Android strictly to hardware-scaled fullscreen landscape (never resizable/portrait!)
+            flags_try = (pygame.FULLSCREEN | pygame.SCALED, pygame.FULLSCREEN, pygame.SCALED)
+        else:
+            flags_try = (
+                (pygame.FULLSCREEN | pygame.SCALED, pygame.FULLSCREEN)
+                if fullscreen
+                else (pygame.RESIZABLE | pygame.SCALED, 0)
+            )
         for fl in flags_try:
             try:
                 self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), fl)
@@ -289,6 +295,8 @@ class Game:
 
     def toggle_fullscreen(self) -> None:
         """Toggle between Fullscreen & Windowed UI modes seamlessly (UI button or F11 / Alt+Enter)."""
+        if IS_ANDROID:
+            return
         self.is_fullscreen = not self.is_fullscreen
         self._apply_display_mode(self.is_fullscreen)
         self._save_records()
@@ -337,7 +345,7 @@ class Game:
     def _init_physics_space(self) -> None:
         self.space = pymunk.Space()
         self.space.gravity = (0.0, GRAVITY)
-        self.space.iterations = SPACE_ITERATIONS
+        self.space.iterations = 18 if IS_ANDROID else SPACE_ITERATIONS
         self.space.damping = SPACE_DAMPING
         self.space.sleep_time_threshold = 0.45
         self.space.idle_speed_threshold = 8.0
@@ -593,16 +601,23 @@ class Game:
     # ------------------------------------------------------------------
 
     def _on_pre_solve(self, arbiter: pymunk.Arbiter, space: pymunk.Space, data: dict) -> bool:
+        if self.settle_grace_timer > 0.0:
+            return True
         shape_a, shape_b = arbiter.shapes
-        rel_v = (shape_a.body.velocity - shape_b.body.velocity).length
-        self._pre_impact_speed[(id(shape_a), id(shape_b))] = float(rel_v)
+        va = shape_a.body.velocity
+        vb = shape_b.body.velocity
+        dvx = va.x - vb.x
+        dvy = va.y - vb.y
+        sq = dvx * dvx + dvy * dvy
+        if sq >= 3600.0:
+            self._pre_impact_speed[(id(shape_a), id(shape_b))] = math.sqrt(sq)
         return True
 
     def _on_post_solve(self, arbiter: pymunk.Arbiter, space: pymunk.Space, data: dict) -> None:
-        shape_a, shape_b = arbiter.shapes
-        rel_speed = self._pre_impact_speed.pop((id(shape_a), id(shape_b)), 0.0)
         if self.settle_grace_timer > 0.0:
             return
+        shape_a, shape_b = arbiter.shapes
+        rel_speed = self._pre_impact_speed.pop((id(shape_a), id(shape_b)), 0.0)
 
         ent_a = getattr(shape_a, "entity", None)
         ent_b = getattr(shape_b, "entity", None)
@@ -2275,80 +2290,85 @@ class Game:
 
     def render(self) -> None:
         mouse_pos = pygame.mouse.get_pos() if not self.headless else (0, 0)
-        canvas = self.world_surface
+        if self.state in ("campaign", "endless_select", "shop", "guide"):
+            # Full-screen menus sit over a dark obsidian veil — skip expensive hidden world/entity draws!
+            self.background.draw(self.screen, self.cam_x, dark_moon_env=0.0, anim_time=self.anim_time)
+        else:
+            sx, sy = self.particles.shake_offset
+            use_shake_buf = (sx != 0 or sy != 0)
+            canvas = self.world_surface if use_shake_buf else self.screen
 
-        dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
-        self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
-        for dom in self.gojo_domains:
-            dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
-        for sdom in self.sukuna_domains:
-            sdom.draw_backdrop(canvas, self.cam_x, self.anim_time)
-        for ydm in self.yami_dark_magics:
-            ydm.draw_backdrop(canvas, self.cam_x, self.anim_time)
-        for ywm in self.yuno_wind_magics:
-            ywm.draw_backdrop(canvas, self.cam_x, self.anim_time)
-        for aam in self.asta_anti_magics:
-            aam.draw_backdrop(canvas, self.cam_x, self.anim_time)
-        for nwm in self.noelle_water_magics:
-            nwm.draw_backdrop(canvas, self.cam_x, self.anim_time)
-        # God-tier full-screen transformation backdrop when Yuno, Asta, or Noelle awakens on the slingshot!
-        _lb_t = self.slingshot.loaded_bird
-        _lb_transforming = _lb_t is not None and (
-            getattr(_lb_t, "noelle_transform_timer", 0.0) > 0.0
-            or getattr(_lb_t, "spirit_transform_timer", 0.0) > 0.0
-            or getattr(_lb_t, "devil_transform_timer", 0.0) > 0.0
-        )
-        if _lb_transforming and hasattr(_lb_t, "draw_transform_backdrop"):
-            _lb_t.draw_transform_backdrop(canvas, self.cam_x, self.anim_time)
-        self.slingshot.draw_back(canvas, self.cam_x)
+            dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
+            self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
+            for dom in self.gojo_domains:
+                dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
+            for sdom in self.sukuna_domains:
+                sdom.draw_backdrop(canvas, self.cam_x, self.anim_time)
+            for ydm in self.yami_dark_magics:
+                ydm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+            for ywm in self.yuno_wind_magics:
+                ywm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+            for aam in self.asta_anti_magics:
+                aam.draw_backdrop(canvas, self.cam_x, self.anim_time)
+            for nwm in self.noelle_water_magics:
+                nwm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+            # God-tier full-screen transformation backdrop when Yuno, Asta, or Noelle awakens on the slingshot!
+            _lb_t = self.slingshot.loaded_bird
+            _lb_transforming = _lb_t is not None and (
+                getattr(_lb_t, "noelle_transform_timer", 0.0) > 0.0
+                or getattr(_lb_t, "spirit_transform_timer", 0.0) > 0.0
+                or getattr(_lb_t, "devil_transform_timer", 0.0) > 0.0
+            )
+            if _lb_transforming and hasattr(_lb_t, "draw_transform_backdrop"):
+                _lb_t.draw_transform_backdrop(canvas, self.cam_x, self.anim_time)
+            self.slingshot.draw_back(canvas, self.cam_x)
 
-        for block in self.blocks:
-            block.draw(canvas, self.cam_x)
-        self._draw_banners(canvas, self.cam_x)
-        for ch in self.chests:
-            ch.draw(canvas, self.cam_x, self.anim_time)
-        for pig in self.pigs:
-            pig.draw(canvas, self.cam_x)
-        for dp in self.dying_pigs:
-            dp.draw(canvas, self.cam_x)
-        for tv in self.time_vanishes:
-            tv.draw(canvas, self.cam_x)
-        for vv in self.void_vanishes:
-            vv.draw(canvas, self.cam_x)
+            for block in self.blocks:
+                block.draw(canvas, self.cam_x)
+            self._draw_banners(canvas, self.cam_x)
+            for ch in self.chests:
+                ch.draw(canvas, self.cam_x, self.anim_time)
+            for pig in self.pigs:
+                pig.draw(canvas, self.cam_x)
+            for dp in self.dying_pigs:
+                dp.draw(canvas, self.cam_x)
+            for tv in self.time_vanishes:
+                tv.draw(canvas, self.cam_x)
+            for vv in self.void_vanishes:
+                vv.draw(canvas, self.cam_x)
 
-        self.slingshot.draw_loaded_bird(canvas, self.cam_x)
-        for egg in self.eggs:
-            egg.draw(canvas, self.cam_x)
-        for proj in self.projectiles:
-            proj.draw(canvas, self.cam_x)
-        for sph in self.chrono_spheres:
-            sph.draw(canvas, self.cam_x, self.anim_time)
-        for arr in self.athena_arrows:
-            arr.draw(canvas, self.cam_x)
-        for bird in self.active_birds:
-            bird.draw(canvas, self.cam_x)
+            self.slingshot.draw_loaded_bird(canvas, self.cam_x)
+            for egg in self.eggs:
+                egg.draw(canvas, self.cam_x)
+            for proj in self.projectiles:
+                proj.draw(canvas, self.cam_x)
+            for sph in self.chrono_spheres:
+                sph.draw(canvas, self.cam_x, self.anim_time)
+            for arr in self.athena_arrows:
+                arr.draw(canvas, self.cam_x)
+            for bird in self.active_birds:
+                bird.draw(canvas, self.cam_x)
 
-        self.slingshot.draw_front(canvas, self.cam_x)
-        for dom in self.gojo_domains:
-            dom.draw_foreground(canvas, self.cam_x, self.anim_time)
-        for sdom in self.sukuna_domains:
-            sdom.draw_foreground(canvas, self.cam_x, self.anim_time)
-        self.particles.draw(canvas, self.cam_x)
-        for ydm in self.yami_dark_magics:
-            ydm.draw_foreground(canvas, self.cam_x, self.anim_time)
-        for ywm in self.yuno_wind_magics:
-            ywm.draw_foreground(canvas, self.cam_x, self.anim_time)
-        for aam in self.asta_anti_magics:
-            aam.draw_foreground(canvas, self.cam_x, self.anim_time)
-        for nwm in self.noelle_water_magics:
-            nwm.draw_foreground(canvas, self.cam_x, self.anim_time)
-        if _lb_transforming and hasattr(_lb_t, "draw_transform_foreground"):
-            _lb_t.draw_transform_foreground(canvas, self.cam_x, self.anim_time)
+            self.slingshot.draw_front(canvas, self.cam_x)
+            for dom in self.gojo_domains:
+                dom.draw_foreground(canvas, self.cam_x, self.anim_time)
+            for sdom in self.sukuna_domains:
+                sdom.draw_foreground(canvas, self.cam_x, self.anim_time)
+            self.particles.draw(canvas, self.cam_x)
+            for ydm in self.yami_dark_magics:
+                ydm.draw_foreground(canvas, self.cam_x, self.anim_time)
+            for ywm in self.yuno_wind_magics:
+                ywm.draw_foreground(canvas, self.cam_x, self.anim_time)
+            for aam in self.asta_anti_magics:
+                aam.draw_foreground(canvas, self.cam_x, self.anim_time)
+            for nwm in self.noelle_water_magics:
+                nwm.draw_foreground(canvas, self.cam_x, self.anim_time)
+            if _lb_transforming and hasattr(_lb_t, "draw_transform_foreground"):
+                _lb_t.draw_transform_foreground(canvas, self.cam_x, self.anim_time)
 
-        sx, sy = self.particles.shake_offset
-        if sx != 0 or sy != 0:
-            self.screen.fill((20, 26, 38))
-        self.screen.blit(canvas, (sx, sy))
+            if use_shake_buf:
+                self.screen.fill((20, 26, 38))
+                self.screen.blit(canvas, (sx, sy))
 
         self._active_ui_buttons = []
         if self.state == "title":

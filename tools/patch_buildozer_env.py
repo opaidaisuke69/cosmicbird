@@ -162,15 +162,46 @@ _pm_cls.get_recipe_env = _cosmic_pm_env
     pm_init.write_text(pm_src + "\n" + pm_hook, encoding="utf-8")
     print("[OK] Patched p4a pymunk recipe -> 6.11.1 (V2)")
 
-    # Clear ONLY stale pygame/pymunk unpacked dirs
-    for pat in (
-        ".buildozer/android/platform/build-*/packages/pygame",
-        ".buildozer/android/platform/build-*/build/other_builds/pygame",
-        ".buildozer/android/platform/build-*/packages/pymunk",
-        ".buildozer/android/platform/build-*/build/other_builds/pymunk",
-    ):
-        for d in glob.glob(pat):
-            shutil.rmtree(d, ignore_errors=True)
+    # 4. Enforce strict Landscape-only (sensorLandscape, zero portrait!) in AndroidManifest templates
+    manifest_candidates = [
+        p4a_dir / "pythonforandroid" / "bootstraps" / "sdl2" / "build" / "templates" / "AndroidManifest.tmpl.xml",
+    ] + [
+        pathlib.Path(m)
+        for m in glob.glob(".buildozer/android/platform/build-*/dists/*/templates/AndroidManifest.tmpl.xml")
+    ]
+    for mf in manifest_candidates:
+        if mf.exists():
+            mtxt = mf.read_text(encoding="utf-8")
+            mtxt_new = re.sub(
+                r'android:screenOrientation="[^"]*"',
+                'android:screenOrientation="sensorLandscape"',
+                mtxt,
+            )
+            if 'android:resizeableActivity=' not in mtxt_new:
+                mtxt_new = mtxt_new.replace(
+                    'android:screenOrientation="sensorLandscape"',
+                    'android:screenOrientation="sensorLandscape"\n                  android:resizeableActivity="false"',
+                    1,
+                )
+            if mtxt_new != mtxt:
+                mf.write_text(mtxt_new, encoding="utf-8")
+                print(f"[OK] Locked sensorLandscape (no portrait) in {mf}")
+
+    # Clear stale pygame/pymunk build dirs ONLY if not already installed into cached dist
+    if not glob.glob(".buildozer/android/platform/build-*/build/python-installs/cosmicbirds/*/pygame"):
+        for pat in (
+            ".buildozer/android/platform/build-*/packages/pygame",
+            ".buildozer/android/platform/build-*/build/other_builds/pygame",
+        ):
+            for d in glob.glob(pat):
+                shutil.rmtree(d, ignore_errors=True)
+    if not glob.glob(".buildozer/android/platform/build-*/build/python-installs/cosmicbirds/*/pymunk"):
+        for pat in (
+            ".buildozer/android/platform/build-*/packages/pymunk",
+            ".buildozer/android/platform/build-*/build/other_builds/pymunk",
+        ):
+            for d in glob.glob(pat):
+                shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

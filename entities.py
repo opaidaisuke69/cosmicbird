@@ -22,6 +22,7 @@ from constants import (
     SCREEN_WIDTH,
     WHITE,
     WORLD_WIDTH,
+    fast_convert_alpha,
     get_font,
     render_outlined_text,
 )
@@ -79,6 +80,7 @@ def _build_block_surface(
                         bx2 = max(2.0, min(w - 3.0, bx + math.cos(ba) * step_len * 0.85))
                         by2 = max(2.0, min(h - 3.0, by + math.sin(ba) * step_len * 0.85))
                         pygame.draw.line(surf, crack_col, (bx, by), (bx2, by2), 1)
+        surf = fast_convert_alpha(surf)
         _BLOCK_SPRITE_CACHE[key] = surf
         return surf
 
@@ -296,6 +298,7 @@ def _build_block_surface(
                     by2 = max(2.0, min(h - 3.0, by + math.sin(ba) * step_len * 0.85))
                     pygame.draw.line(surf, crack_col, (bx, by), (bx2, by2), 1)
 
+    surf = fast_convert_alpha(surf)
     _BLOCK_SPRITE_CACHE[key] = surf
     return surf
 
@@ -505,6 +508,10 @@ class Block:
             _draw_soap_bubble(surface, sx, sy, b_rad, self.bubble_phase)
 
 
+_PIG_ART_CACHE: dict[tuple, pygame.Surface] = {}
+_PIG_ART_CACHE_MAX = 360
+
+
 def draw_pig_artwork(
     surface: pygame.Surface,
     tier: str,
@@ -523,9 +530,62 @@ def draw_pig_artwork(
     scale_x: float = 1.0,
     scale_y: float = 1.0,
 ) -> None:
-    """Enhanced multi-shaded procedural pig renderer for Minion, Helmet, and King tiers."""
-    cfg = PIG_TYPES.get(tier, PIG_TYPES["minion"])
+    """Enhanced multi-shaded procedural pig renderer for Minion, Helmet, Knight, King & Emperor tiers (sprite-cached!)."""
     r = max(10, int(round(radius)))
+    lx_q = int(round(look_offset[0] * 3.0))
+    ly_q = int(round(look_offset[1] * 3.0))
+    anim_q = (int(anim_phase * 10.0) % 24) if (panic or damage_stage >= 2) else 0
+    flash_q = int(min(4, round(hit_flash * 16.0))) if hit_flash > 0.0 else 0
+    frost_b = frost_tint > 0.0
+    pk = (tier, r, damage_stage, bool(is_blinking), bool(panic), lx_q, ly_q, anim_q, bool(knocked_out), frost_b, flash_q)
+
+    pig_surf = _PIG_ART_CACHE.get(pk)
+    if pig_surf is None:
+        q_look = (lx_q / 3.0, ly_q / 3.0)
+        q_anim = anim_q * 0.1
+        pig_surf = _render_pig_base_surface(
+            tier,
+            r,
+            damage_stage,
+            is_blinking,
+            panic,
+            q_look,
+            q_anim,
+            hit_flash if flash_q > 0 else 0.0,
+            1.0 if frost_b else 0.0,
+            knocked_out,
+        )
+        pig_surf = fast_convert_alpha(pig_surf)
+        if len(_PIG_ART_CACHE) >= _PIG_ART_CACHE_MAX:
+            for old_k in list(_PIG_ART_CACHE.keys())[: _PIG_ART_CACHE_MAX // 4]:
+                _PIG_ART_CACHE.pop(old_k, None)
+        _PIG_ART_CACHE[pk] = pig_surf
+
+    img = pig_surf
+    if abs(scale_x - 1.0) > 0.02 or abs(scale_y - 1.0) > 0.02:
+        nw = max(4, int(round(img.get_width() * scale_x)))
+        nh = max(4, int(round(img.get_height() * scale_y)))
+        img = pygame.transform.smoothscale(img, (nw, nh))
+    angle_deg = -math.degrees(angle_rad)
+    if abs(angle_deg) >= 0.3:
+        img = pygame.transform.rotate(img, angle_deg)
+    surface.blit(img, img.get_rect(center=(int(round(cx)), int(round(cy)))))
+
+
+def _render_pig_base_surface(
+    tier: str,
+    r: int,
+    damage_stage: int,
+    is_blinking: bool,
+    panic: bool,
+    look_offset: tuple[float, float],
+    anim_phase: float,
+    hit_flash: float,
+    frost_tint: float,
+    knocked_out: bool,
+) -> pygame.Surface:
+    """Render unrotated pig sprite surface for caching."""
+    cfg = PIG_TYPES.get(tier, PIG_TYPES["minion"])
     canvas_sz = int(r * 4.4) + 18
     mid = canvas_sz // 2
     pig_surf = pygame.Surface((canvas_sz, canvas_sz), pygame.SRCALPHA)
@@ -815,15 +875,7 @@ def draw_pig_artwork(
         flash_v = min(135, int(75 + hit_flash * 220))
         pig_surf.fill((flash_v, flash_v, flash_v, 0), special_flags=pygame.BLEND_RGBA_ADD)
 
-    img = pig_surf
-    if abs(scale_x - 1.0) > 0.02 or abs(scale_y - 1.0) > 0.02:
-        nw = max(4, int(round(img.get_width() * scale_x)))
-        nh = max(4, int(round(img.get_height() * scale_y)))
-        img = pygame.transform.smoothscale(img, (nw, nh))
-    angle_deg = -math.degrees(angle_rad)
-    if abs(angle_deg) >= 0.3:
-        img = pygame.transform.rotate(img, angle_deg)
-    surface.blit(img, img.get_rect(center=(int(round(cx)), int(round(cy)))))
+    return pig_surf
 
 
 class DyingPigEffect:

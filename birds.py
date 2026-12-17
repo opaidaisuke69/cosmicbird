@@ -16,10 +16,12 @@ from constants import (
     GOLD,
     GRAVITY,
     GROUND_Y,
+    IS_ANDROID,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     WHITE,
     WORLD_WIDTH,
+    fast_convert_alpha,
     get_bird_points,
     get_bird_tier,
     get_bird_tier_color,
@@ -769,6 +771,10 @@ def _draw_undine_spirit(
     surf.blit(us, (int(cx - mc), int(cy - mc)))
 
 
+_BIRD_ART_CACHE: dict[tuple, pygame.Surface] = {}
+_BIRD_ART_CACHE_MAX = 420
+
+
 def draw_bird_artwork(
     surface: pygame.Surface,
     bird_key: str,
@@ -778,7 +784,7 @@ def draw_bird_artwork(
     angle_rad: float = 0.0,
     state: dict | None = None,
 ) -> None:
-    """Procedurally draw any of the 56 birds with rich layered 3D shading and signature gear."""
+    """Procedurally draw any of the 56 birds with rich layered 3D shading and signature gear (sprite-cached!)."""
     st = state or {}
     target_r = max(6.0, float(radius))
     scale_down = 1.0
@@ -788,6 +794,99 @@ def draw_bird_artwork(
     else:
         r = int(round(target_r))
 
+    war_cry = bool(st.get("war_cry", False))
+    blink = bool(st.get("blink", False))
+    dizzy = bool(st.get("dizzy", False))
+    squint = float(st.get("squint", 0.0))
+    wing_flap = float(st.get("wing_flap", 0.0))
+    anim_t = float(st.get("anim_t", 0.0))
+
+    # Skip caching only during continuous transformation / fuse / inflation frames
+    can_cache = (
+        float(st.get("devil_transform", 0.0)) <= 0.0
+        and float(st.get("noelle_transform", 0.0)) <= 0.0
+        and float(st.get("spirit_transform", 0.0)) <= 0.0
+        and float(st.get("fuse_progress", 0.0)) <= 0.0
+        and float(st.get("inflate_ratio", 0.0)) <= 0.0
+        and float(st.get("drill_spin", 0.0)) == 0.0
+    )
+    cache_key: tuple | None = None
+    img: pygame.Surface | None = None
+    if can_cache:
+        if anim_t == 0.0 or target_r <= 14.5:
+            # Small UI preview icons (<=14.5px) stay 100% cache-hot without evicting large hero sprites
+            at_bucket = 0
+        else:
+            hz = 6.0 if IS_ANDROID else 8.0
+            at_bucket = int(anim_t * hz) % 24
+        cache_key = (
+            bird_key,
+            int(round(target_r * 2.0)),
+            at_bucket,
+            war_cry,
+            blink,
+            dizzy,
+            int(round(squint * 4.0)),
+            int(round(wing_flap / 4.0)),
+            bool(st.get("six_eyes", False)),
+            bool(st.get("devil_union", False)),
+            bool(st.get("dark_magic", False)),
+            bool(st.get("deflated", False)),
+            bool(st.get("domain_active", False)),
+            bool(st.get("in_magic", False)),
+            str(st.get("noelle_form", "normal")),
+            bool(st.get("spirit_dive", False)),
+        )
+        img = _BIRD_ART_CACHE.get(cache_key)
+        if img is None and anim_t != 0.0:
+            anim_t = (at_bucket / (6.0 if IS_ANDROID else 8.0)) if at_bucket > 0 else 0.0
+
+    if img is None:
+        img = _render_bird_base_surface(bird_key, r, scale_down, st, war_cry, blink, dizzy, squint, wing_flap, anim_t)
+        img = fast_convert_alpha(img)
+        if cache_key is not None:
+            if len(_BIRD_ART_CACHE) >= _BIRD_ART_CACHE_MAX:
+                for old_k in list(_BIRD_ART_CACHE.keys())[: _BIRD_ART_CACHE_MAX // 4]:
+                    _BIRD_ART_CACHE.pop(old_k, None)
+            _BIRD_ART_CACHE[cache_key] = img
+
+    # Squash-and-stretch + pre-pop balloon swell + bright flash animation!
+    sq_x = float(st.get("squash_x", 1.0))
+    sq_y = float(st.get("squash_y", 1.0))
+    dying_ratio = float(st.get("dying_ratio", 0.0))
+    if dying_ratio > 0.0:
+        swell = 1.0 + dying_ratio * 0.44
+        sq_x *= swell * (1.0 + math.sin(dying_ratio * 24.0) * 0.08)
+        sq_y *= swell * (1.0 - math.sin(dying_ratio * 24.0) * 0.08)
+    out_img = img
+    if abs(sq_x - 1.0) > 0.015 or abs(sq_y - 1.0) > 0.015:
+        sw = max(12, int(round(out_img.get_width() * sq_x)))
+        sh = max(12, int(round(out_img.get_height() * sq_y)))
+        out_img = pygame.transform.smoothscale(out_img, (sw, sh))
+    if dying_ratio > 0.0:
+        if out_img is img:
+            out_img = img.copy()
+        flash = int(min(215, dying_ratio * 225))
+        out_img.fill((flash, flash, flash, 0), special_flags=pygame.BLEND_RGBA_ADD)
+
+    angle_deg = -math.degrees(angle_rad)
+    rotated = out_img if abs(angle_deg) < 0.35 else pygame.transform.rotate(out_img, angle_deg)
+    surface.blit(rotated, rotated.get_rect(center=(int(round(cx)), int(round(cy)))))
+
+
+def _render_bird_base_surface(
+    bird_key: str,
+    r: int,
+    scale_down: float,
+    st: dict,
+    war_cry: bool,
+    blink: bool,
+    dizzy: bool,
+    squint: float,
+    wing_flap: float,
+    anim_t: float,
+) -> pygame.Surface:
+    """Render the unrotated, pre-squash base bird sprite surface for caching."""
     is_divine_6 = bird_key in ("gojo", "sukuna", "yami", "yuno", "asta", "noelle", "solaris", "seraph", "zeus", "hades", "athena", "chronos")
     if bird_key in ("yami", "yuno", "asta", "noelle"):
         canvas_sz = int(r * 6.4) + 38
@@ -796,12 +895,6 @@ def draw_bird_artwork(
     mid = canvas_sz // 2
     img = pygame.Surface((canvas_sz, canvas_sz), pygame.SRCALPHA)
     outline = (22, 22, 28)
-    war_cry = bool(st.get("war_cry", False))
-    blink = bool(st.get("blink", False))
-    dizzy = bool(st.get("dizzy", False))
-    squint = float(st.get("squint", 0.0))
-    wing_flap = float(st.get("wing_flap", 0.0))
-    anim_t = float(st.get("anim_t", 0.0))
 
     # Local shortcuts passing live animation state to shaded body & expressive eyes
     def shaded_body(base_c: tuple[int, int, int], belly_c: tuple[int, int, int] | None) -> None:
@@ -3808,26 +3901,7 @@ def draw_bird_artwork(
     if scale_down < 0.999:
         new_sz = max(12, int(round(canvas_sz * scale_down)))
         img = pygame.transform.smoothscale(img, (new_sz, new_sz))
-
-    # Squash-and-stretch + pre-pop balloon swell + bright flash animation!
-    sq_x = float(st.get("squash_x", 1.0))
-    sq_y = float(st.get("squash_y", 1.0))
-    dying_ratio = float(st.get("dying_ratio", 0.0))
-    if dying_ratio > 0.0:
-        swell = 1.0 + dying_ratio * 0.44
-        sq_x *= swell * (1.0 + math.sin(dying_ratio * 24.0) * 0.08)
-        sq_y *= swell * (1.0 - math.sin(dying_ratio * 24.0) * 0.08)
-    if abs(sq_x - 1.0) > 0.015 or abs(sq_y - 1.0) > 0.015:
-        sw = max(12, int(round(img.get_width() * sq_x)))
-        sh = max(12, int(round(img.get_height() * sq_y)))
-        img = pygame.transform.smoothscale(img, (sw, sh))
-    if dying_ratio > 0.0:
-        flash = int(min(215, dying_ratio * 225))
-        img.fill((flash, flash, flash, 0), special_flags=pygame.BLEND_RGBA_ADD)
-
-    angle_deg = -math.degrees(angle_rad)
-    rotated = img if abs(angle_deg) < 0.35 else pygame.transform.rotate(img, angle_deg)
-    surface.blit(rotated, rotated.get_rect(center=(int(round(cx)), int(round(cy)))))
+    return img
 
 
 class Bird:

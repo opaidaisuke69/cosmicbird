@@ -9,11 +9,17 @@ import pygame
 from constants import (
     GOLD,
     GROUND_Y,
+    IS_ANDROID,
     MATERIALS,
     WHITE,
+    fast_convert_alpha,
     get_font,
     render_outlined_text,
 )
+
+# Cache fading circle particle dots by (color, r, alpha_bucket) to avoid per-particle SRCALPHA allocations
+_CIRCLE_PARTICLE_CACHE: dict[tuple[tuple[int, int, int], int, int], pygame.Surface] = {}
+_CIRCLE_PARTICLE_CACHE_MAX = 512
 
 
 class Particle:
@@ -101,9 +107,18 @@ class Particle:
             if alpha >= 245:
                 pygame.draw.circle(surface, self.color, (int(sx), int(sy)), r)
             else:
-                tmp = pygame.Surface((r * 2 + 2, r * 2 + 2), pygame.SRCALPHA)
-                pygame.draw.circle(tmp, (*self.color, alpha), (r + 1, r + 1), r)
-                surface.blit(tmp, (int(sx - r - 1), int(sy - r - 1)))
+                ab = alpha >> 4
+                ck = (self.color, r, ab)
+                dot = _CIRCLE_PARTICLE_CACHE.get(ck)
+                if dot is None:
+                    if len(_CIRCLE_PARTICLE_CACHE) >= _CIRCLE_PARTICLE_CACHE_MAX:
+                        for old_k in list(_CIRCLE_PARTICLE_CACHE.keys())[: _CIRCLE_PARTICLE_CACHE_MAX // 4]:
+                            _CIRCLE_PARTICLE_CACHE.pop(old_k, None)
+                    tmp = pygame.Surface((r * 2 + 2, r * 2 + 2), pygame.SRCALPHA)
+                    pygame.draw.circle(tmp, (*self.color, min(255, ab * 16 + 8)), (r + 1, r + 1), r)
+                    dot = fast_convert_alpha(tmp)
+                    _CIRCLE_PARTICLE_CACHE[ck] = dot
+                surface.blit(dot, (int(sx - r - 1), int(sy - r - 1)))
         elif self.shape == "splinter":
             length = max(4.0, self.size * 2.4)
             width = max(2.0, self.size * 0.65)
@@ -387,8 +402,11 @@ class FloatingText:
     def draw(self, surface: pygame.Surface, cam_x: float) -> None:
         t = self.elapsed / max(0.01, self.duration)
         alpha = 255 if t < 0.6 else int(255 * max(0.0, (1.0 - t) / 0.4))
-        img = self.surf.copy()
-        img.set_alpha(alpha)
+        if alpha >= 250:
+            img = self.surf
+        else:
+            img = self.surf.copy()
+            img.set_alpha(alpha)
         rect = img.get_rect(center=(int(self.x - cam_x), int(self.y)))
         surface.blit(img, rect)
 
@@ -1307,7 +1325,13 @@ class ParticleSystem:
 
     def update(self, dt: float) -> None:
         self.particles = [p for p in self.particles if p.update(dt)]
+        max_p = 200 if IS_ANDROID else 480
+        if len(self.particles) > max_p:
+            self.particles = self.particles[-max_p:]
         self.debris = [d for d in self.debris if d.update(dt)]
+        max_d = 48 if IS_ANDROID else 110
+        if len(self.debris) > max_d:
+            self.debris = self.debris[-max_d:]
         self.rings = [r for r in self.rings if r.update(dt)]
         self.texts = [t for t in self.texts if t.update(dt)]
         for b in self.beams:
