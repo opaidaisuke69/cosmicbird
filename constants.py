@@ -1,0 +1,690 @@
+"""Core constants, physics tuning, palettes, and material/pig configurations."""
+
+from __future__ import annotations
+
+import pygame
+
+# Display & World Dimensions
+SCREEN_WIDTH = 1280
+SCREEN_HEIGHT = 720
+WORLD_WIDTH = 2400
+GROUND_Y = 636
+FPS = 60
+
+# Physics Parameters (Pygame Y-down coordinate space)
+GRAVITY = 900.0
+PHYSICS_SUBSTEPS = 2
+FIXED_DT = 1.0 / (FPS * PHYSICS_SUBSTEPS)
+SPACE_ITERATIONS = 28
+SPACE_DAMPING = 0.996
+SETTLE_GRACE_SECONDS = 0.55
+
+# Slingshot Geometry & Launch Tuning
+SLINGSHOT_X = 295.0
+SLINGSHOT_BASE_Y = float(GROUND_Y)
+SLINGSHOT_ANCHOR_X = SLINGSHOT_X
+SLINGSHOT_ANCHOR_Y = float(GROUND_Y - 138)
+SLINGSHOT_MAX_PULL = 124.0
+SLINGSHOT_MIN_PULL = 18.0
+SLINGSHOT_LAUNCH_POWER = 13.0
+SLINGSHOT_GRAB_RADIUS = 72.0
+
+# Camera Tuning
+CAMERA_MAX_X = float(WORLD_WIDTH - SCREEN_WIDTH)
+CAMERA_PAN_SPEED = 780.0
+CAMERA_FOLLOW_SMOOTH = 6.5
+
+# Collision Type Identifiers
+COLLISION_GROUND = 1
+COLLISION_BIRD = 2
+COLLISION_BLOCK = 3
+COLLISION_PIG = 4
+COLLISION_EGG = 5
+COLLISION_PROJECTILE = 6
+
+# Damage & Scoring Constants
+MIN_COLLISION_IMPULSE = 145.0
+UNUSED_BIRD_BONUS = 10000
+
+# UI Color Palette
+WHITE = (255, 255, 255)
+BLACK = (18, 20, 26)
+GOLD = (255, 212, 59)
+GOLD_DARK = (204, 142, 16)
+UI_PANEL_BG = (22, 28, 42, 210)
+UI_PANEL_BORDER = (255, 255, 255, 55)
+UI_ACCENT = (242, 183, 41)
+UI_RED = (224, 62, 54)
+UI_GREEN = (72, 196, 98)
+UI_BLUE = (64, 164, 244)
+
+# Structural Block Materials (Buffed durability so castles feel strongly fortified while still breakable!)
+MATERIALS: dict[str, dict] = {
+    "glass": {
+        "name": "Glass",
+        "density": 0.0011,
+        "friction": 0.52,
+        "elasticity": 0.14,
+        "hp": 84.0,
+        "score": 500,
+        "damage_scale": 1.12,
+        "fill": (152, 224, 248),
+        "fill_alpha": 205,
+        "border": (74, 156, 194),
+        "highlight": (232, 250, 255),
+        "crack_color": (240, 252, 255),
+        "particle_colors": [(165, 232, 252), (218, 246, 255), (105, 198, 232)],
+    },
+    "wood": {
+        "name": "Wood",
+        "density": 0.0020,
+        "friction": 0.76,
+        "elasticity": 0.10,
+        "hp": 185.0,
+        "score": 500,
+        "damage_scale": 0.96,
+        "fill": (196, 134, 68),
+        "fill_alpha": 255,
+        "border": (112, 68, 28),
+        "highlight": (224, 168, 102),
+        "grain": (158, 98, 44),
+        "crack_color": (68, 38, 14),
+        "particle_colors": [(196, 134, 68), (164, 102, 46), (222, 166, 98)],
+    },
+    "stone": {
+        "name": "Stone",
+        "density": 0.0036,
+        "friction": 0.86,
+        "elasticity": 0.06,
+        "hp": 340.0,
+        "score": 800,
+        "damage_scale": 0.78,
+        "fill": (132, 140, 152),
+        "fill_alpha": 255,
+        "border": (72, 78, 88),
+        "highlight": (176, 184, 196),
+        "shadow": (98, 106, 118),
+        "crack_color": (44, 48, 56),
+        "particle_colors": [(132, 140, 152), (102, 108, 120), (168, 174, 184)],
+    },
+    "reinforced": {
+        "name": "Fortress Brick",
+        "density": 0.0044,
+        "friction": 0.90,
+        "elasticity": 0.05,
+        "hp": 465.0,
+        "score": 1100,
+        "damage_scale": 0.70,
+        "fill": (96, 102, 118),
+        "fill_alpha": 255,
+        "border": (46, 50, 62),
+        "highlight": (146, 154, 174),
+        "shadow": (66, 72, 86),
+        "crack_color": (28, 30, 38),
+        "particle_colors": [(96, 102, 118), (68, 74, 88), (144, 152, 170)],
+    },
+    "iron": {
+        "name": "Iron Armor",
+        "density": 0.0052,
+        "friction": 0.88,
+        "elasticity": 0.08,
+        "hp": 610.0,
+        "score": 1500,
+        "damage_scale": 0.64,
+        "fill": (84, 98, 116),
+        "fill_alpha": 255,
+        "border": (38, 46, 58),
+        "highlight": (166, 186, 208),
+        "shadow": (52, 62, 76),
+        "crack_color": (22, 26, 34),
+        "particle_colors": [(118, 134, 154), (72, 84, 102), (192, 208, 224)],
+    },
+    "obsidian_block": {
+        "name": "Obsidian Stone",
+        "density": 0.0058,
+        "friction": 0.91,
+        "elasticity": 0.06,
+        "hp": 760.0,
+        "score": 2000,
+        "damage_scale": 0.58,
+        "fill": (48, 38, 56),
+        "fill_alpha": 255,
+        "border": (22, 16, 28),
+        "highlight": (118, 86, 138),
+        "shadow": (30, 22, 36),
+        "crack_color": (255, 118, 36),
+        "particle_colors": [(68, 52, 82), (255, 124, 38), (38, 28, 46)],
+    },
+    "titanium": {
+        "name": "Titanium Plate",
+        "density": 0.0062,
+        "friction": 0.90,
+        "elasticity": 0.08,
+        "hp": 920.0,
+        "score": 2600,
+        "damage_scale": 0.54,
+        "fill": (116, 146, 174),
+        "fill_alpha": 255,
+        "border": (44, 68, 92),
+        "highlight": (214, 238, 255),
+        "shadow": (74, 102, 128),
+        "crack_color": (96, 242, 255),
+        "particle_colors": [(154, 198, 232), (96, 242, 255), (86, 116, 144)],
+    },
+    "mythril": {
+        "name": "Celestial Mythril",
+        "density": 0.0068,
+        "friction": 0.92,
+        "elasticity": 0.07,
+        "hp": 1100.0,
+        "score": 3500,
+        "damage_scale": 0.50,
+        "fill": (108, 72, 168),
+        "fill_alpha": 255,
+        "border": (56, 32, 98),
+        "highlight": (255, 224, 118),
+        "shadow": (68, 42, 114),
+        "crack_color": (255, 234, 148),
+        "particle_colors": [(164, 112, 238), (255, 218, 88), (226, 194, 255)],
+    },
+    "tnt": {
+        "name": "TNT Crate",
+        "density": 0.0018,
+        "friction": 0.76,
+        "elasticity": 0.10,
+        "hp": 46.0,
+        "score": 1000,
+        "damage_scale": 1.25,
+        "fill": (184, 62, 46),
+        "fill_alpha": 255,
+        "border": (104, 28, 20),
+        "highlight": (228, 168, 88),
+        "crack_color": (48, 14, 10),
+        "particle_colors": [(236, 96, 44), (255, 196, 62), (176, 118, 60)],
+        "explosion_radius": 200.0,
+        "explosion_force": 1750.0,
+        "explosion_damage": 240.0,
+    },
+}
+
+# Pig Tier Configurations (Enhanced durability + Mini-Boss & 10-Design Colossal Boss tiers!)
+PIG_TYPES: dict[str, dict] = {
+    "minion": {
+        "name": "Minion Pig",
+        "radius": 17.0,
+        "mass": 1.6,
+        "hp": 80.0,
+        "score": 5000,
+        "body_color": (122, 208, 72),
+        "body_shade": (92, 172, 48),
+        "snout_color": (166, 232, 106),
+        "outline": (44, 96, 28),
+    },
+    "helmet": {
+        "name": "Helmet Pig",
+        "radius": 20.0,
+        "mass": 2.4,
+        "hp": 185.0,
+        "score": 7000,
+        "body_color": (116, 202, 68),
+        "body_shade": (86, 166, 44),
+        "snout_color": (162, 228, 102),
+        "outline": (40, 92, 26),
+        "helmet_color": (132, 144, 162),
+        "helmet_light": (186, 198, 214),
+        "helmet_dark": (66, 76, 90),
+    },
+    "knight": {
+        "name": "Knight Pig",
+        "radius": 22.0,
+        "mass": 3.0,
+        "hp": 285.0,
+        "score": 8500,
+        "body_color": (112, 198, 66),
+        "body_shade": (82, 162, 42),
+        "snout_color": (160, 226, 100),
+        "outline": (38, 88, 24),
+        "helmet_color": (154, 168, 188),
+        "helmet_light": (218, 228, 242),
+        "helmet_dark": (68, 78, 94),
+    },
+    "king": {
+        "name": "King Pig",
+        "radius": 26.0,
+        "mass": 3.8,
+        "hp": 395.0,
+        "score": 10000,
+        "body_color": (112, 198, 64),
+        "body_shade": (82, 162, 42),
+        "snout_color": (160, 226, 98),
+        "outline": (38, 88, 24),
+    },
+    "emperor": {
+        "name": "Emperor Pig",
+        "radius": 29.0,
+        "mass": 4.8,
+        "hp": 560.0,
+        "score": 15000,
+        "body_color": (106, 194, 62),
+        "body_shade": (74, 154, 38),
+        "snout_color": (158, 224, 96),
+        "outline": (34, 82, 22),
+    },
+    "miniboss": {
+        "name": "Mini-Boss Warlord",
+        "radius": 38.0,
+        "mass": 12.0,
+        "hp": 1450.0,
+        "score": 35000,
+        "body_color": (102, 188, 62),
+        "body_shade": (68, 146, 36),
+        "snout_color": (154, 222, 94),
+        "outline": (30, 74, 18),
+    },
+    "boss": {
+        "name": "Colossal Boss Pig",
+        "radius": 68.0,
+        "mass": 46.0,
+        "hp": 3600.0,
+        "score": 100000,
+        "body_color": (98, 182, 58),
+        "body_shade": (62, 138, 32),
+        "snout_color": (152, 218, 92),
+        "outline": (26, 66, 16),
+    },
+}
+
+# Level Sky & Landscape Themes
+THEMES: dict[str, dict] = {
+    "meadow": {
+        "sky_top": (64, 152, 236),
+        "sky_bottom": (196, 234, 255),
+        "sun_color": (255, 242, 168),
+        "sun_glow": (255, 230, 128),
+        "sun_pos": (0.78, 0.19),
+        "cloud_color": (252, 254, 255),
+        "mountain_far": (118, 162, 196),
+        "mountain_near": (92, 144, 172),
+        "hill_back": (96, 178, 92),
+        "hill_front": (76, 158, 72),
+        "grass_top": (94, 196, 68),
+        "grass_edge": (64, 148, 46),
+        "dirt_top": (142, 92, 54),
+        "dirt_bottom": (92, 58, 34),
+    },
+    "frost": {
+        "sky_top": (84, 148, 216),
+        "sky_bottom": (222, 244, 255),
+        "sun_color": (255, 252, 224),
+        "sun_glow": (210, 240, 255),
+        "sun_pos": (0.24, 0.21),
+        "cloud_color": (244, 250, 255),
+        "mountain_far": (146, 184, 214),
+        "mountain_near": (118, 164, 198),
+        "hill_back": (122, 184, 166),
+        "hill_front": (96, 166, 144),
+        "grass_top": (128, 206, 164),
+        "grass_edge": (82, 158, 124),
+        "dirt_top": (126, 98, 76),
+        "dirt_bottom": (82, 62, 48),
+    },
+    "sunset": {
+        "sky_top": (92, 74, 142),
+        "sky_bottom": (250, 168, 108),
+        "sun_color": (255, 224, 128),
+        "sun_glow": (255, 146, 78),
+        "sun_pos": (0.72, 0.28),
+        "cloud_color": (255, 216, 188),
+        "mountain_far": (132, 96, 134),
+        "mountain_near": (106, 76, 112),
+        "hill_back": (112, 124, 78),
+        "hill_front": (86, 108, 62),
+        "grass_top": (118, 168, 68),
+        "grass_edge": (76, 122, 44),
+        "dirt_top": (134, 82, 50),
+        "dirt_bottom": (86, 48, 28),
+    },
+    "fortress": {
+        "sky_top": (48, 62, 108),
+        "sky_bottom": (152, 136, 178),
+        "sun_color": (244, 238, 214),
+        "sun_glow": (200, 188, 226),
+        "sun_pos": (0.82, 0.18),
+        "cloud_color": (206, 200, 222),
+        "mountain_far": (82, 82, 118),
+        "mountain_near": (64, 68, 98),
+        "hill_back": (74, 108, 86),
+        "hill_front": (58, 92, 68),
+        "grass_top": (84, 146, 72),
+        "grass_edge": (54, 106, 48),
+        "dirt_top": (116, 78, 52),
+        "dirt_bottom": (72, 46, 30),
+    },
+    "royal": {
+        "sky_top": (44, 96, 184),
+        "sky_bottom": (246, 206, 148),
+        "sun_color": (255, 244, 178),
+        "sun_glow": (255, 202, 108),
+        "sun_pos": (0.52, 0.17),
+        "cloud_color": (255, 244, 230),
+        "mountain_far": (112, 124, 166),
+        "mountain_near": (86, 102, 142),
+        "hill_back": (84, 156, 98),
+        "hill_front": (66, 136, 78),
+        "grass_top": (92, 184, 76),
+        "grass_edge": (60, 136, 52),
+        "dirt_top": (136, 86, 52),
+        "dirt_bottom": (84, 52, 30),
+    },
+    "volcano": {
+        "sky_top": (38, 22, 36),
+        "sky_bottom": (196, 74, 42),
+        "sun_color": (255, 198, 92),
+        "sun_glow": (255, 104, 42),
+        "sun_pos": (0.68, 0.24),
+        "cloud_color": (132, 86, 82),
+        "mountain_far": (78, 38, 44),
+        "mountain_near": (56, 28, 34),
+        "hill_back": (74, 44, 38),
+        "hill_front": (58, 36, 32),
+        "grass_top": (116, 78, 48),
+        "grass_edge": (76, 48, 32),
+        "dirt_top": (84, 50, 38),
+        "dirt_bottom": (46, 28, 24),
+    },
+    "black_moon": {
+        "sky_top": (4, 3, 12),
+        "sky_bottom": (22, 11, 44),
+        "sun_color": (8, 5, 18),
+        "sun_glow": (152, 74, 255),
+        "sun_pos": (0.82, 0.36),
+        "cloud_color": (22, 16, 38),
+        "mountain_far": (18, 12, 34),
+        "mountain_near": (13, 9, 26),
+        "hill_back": (14, 14, 28),
+        "hill_front": (10, 12, 22),
+        "grass_top": (18, 26, 36),
+        "grass_edge": (10, 14, 24),
+        "dirt_top": (18, 12, 26),
+        "dirt_bottom": (9, 6, 16),
+    },
+}
+
+# ======================================================================
+# 5 BIRD TIERS, EXACT COLORS & SQUAD POINT BUDGET RULES (NO DUPLICATES!)
+# ======================================================================
+# Common    - Gray   (1 pt)
+# Rare      - Blue   (2 pts)
+# Epic      - Green  (3 pts)
+# Exotic    - Purple (4 pts)
+# Legendary - Yellow (5 pts) — ALL Collab Birds are Legendary!
+
+BIRD_TIER_CONFIG: dict[str, dict] = {
+    "Common": {
+        "name": "Common",
+        "color": (168, 176, 190),  # Gray
+        "bg_top": (48, 52, 64),
+        "bg_bot": (26, 28, 36),
+        "points": 1,
+        "rank": 1,
+    },
+    "Rare": {
+        "name": "Rare",
+        "color": (74, 168, 255),   # Blue
+        "bg_top": (20, 46, 86),
+        "bg_bot": (10, 22, 46),
+        "points": 2,
+        "rank": 2,
+    },
+    "Epic": {
+        "name": "Epic",
+        "color": (62, 224, 114),   # Green
+        "bg_top": (16, 60, 38),
+        "bg_bot": (8, 30, 20),
+        "points": 3,
+        "rank": 3,
+    },
+    "Exotic": {
+        "name": "Exotic",
+        "color": (192, 92, 255),   # Purple
+        "bg_top": (50, 22, 82),
+        "bg_bot": (24, 10, 42),
+        "points": 4,
+        "rank": 4,
+    },
+    "Legendary": {
+        "name": "Legendary",
+        "color": (255, 218, 56),   # Yellow
+        "bg_top": (72, 52, 16),
+        "bg_bot": (34, 22, 8),
+        "points": 5,
+        "rank": 5,
+    },
+}
+
+BIRD_TIER_BY_KEY: dict[str, str] = {
+    # --- LEGENDARY (Yellow, 5 pts — ALL 6 Collab Birds + 6 Divine Guardians = 12) ---
+    "gojo": "Legendary",
+    "sukuna": "Legendary",
+    "yami": "Legendary",
+    "yuno": "Legendary",
+    "asta": "Legendary",
+    "noelle": "Legendary",
+    "solaris": "Legendary",
+    "seraph": "Legendary",
+    "zeus": "Legendary",
+    "hades": "Legendary",
+    "athena": "Legendary",
+    "chronos": "Legendary",
+    # --- EXOTIC (Purple, 4 pts — 10 birds) ---
+    "aether": "Exotic",
+    "obsidian": "Exotic",
+    "magma": "Exotic",
+    "shadow": "Exotic",
+    "neon": "Exotic",
+    "violet": "Exotic",
+    "crimson": "Exotic",
+    "gold": "Exotic",
+    "sapphire": "Exotic",
+    "ruby": "Exotic",
+    # --- EPIC (Green, 3 pts — 12 birds) ---
+    "silver": "Epic",
+    "cyan": "Epic",
+    "magenta": "Epic",
+    "teal": "Epic",
+    "frost": "Epic",
+    "emerald": "Epic",
+    "topaz": "Epic",
+    "indigo": "Epic",
+    "scarlet": "Epic",
+    "cobalt": "Epic",
+    "turquoise": "Epic",
+    "lavender": "Epic",
+    # --- RARE (Blue, 2 pts — 11 birds) ---
+    "orange": "Rare",
+    "pink": "Rare",
+    "lime": "Rare",
+    "azure": "Rare",
+    "amber": "Rare",
+    "jade": "Rare",
+    "coral": "Rare",
+    "maroon": "Rare",
+    "plum": "Rare",
+    "steel": "Rare",
+    "saffron": "Rare",
+    # --- COMMON (Gray, 1 pt — 11 birds) ---
+    "brown": "Common",
+    "ivory": "Common",
+    "olive": "Common",
+    "mint": "Common",
+    "ochre": "Common",
+    "bronze": "Common",
+    "pearl": "Common",
+    "charcoal": "Common",
+    "rose": "Common",
+    "slate": "Common",
+    "copper": "Common",
+}
+
+
+BIRD_TIER_CATEGORIES: tuple[str, ...] = ("all", "Legendary", "Exotic", "Epic", "Rare", "Common")
+
+
+def get_bird_tier(bird_key: str) -> str:
+    return BIRD_TIER_BY_KEY.get(bird_key, "Common")
+
+
+def filter_birds_by_tier(bird_keys: list[str] | tuple[str, ...], category: str) -> list[str]:
+    """Filter a bird list by Tier category ('all', 'Legendary', 'Exotic', 'Epic', 'Rare', 'Common')."""
+    if not category or category == "all":
+        return list(bird_keys)
+    return [k for k in bird_keys if get_bird_tier(k) == category]
+
+
+def get_bird_tier_info(bird_key: str) -> dict:
+    return BIRD_TIER_CONFIG[get_bird_tier(bird_key)]
+
+
+def get_bird_tier_color(bird_key: str) -> tuple[int, int, int]:
+    return BIRD_TIER_CONFIG[get_bird_tier(bird_key)]["color"]
+
+
+def get_bird_points(bird_key: str) -> int:
+    return int(BIRD_TIER_CONFIG[get_bird_tier(bird_key)]["points"])
+
+
+def get_squad_points(squad: list[str]) -> int:
+    return sum(get_bird_points(k) for k in squad)
+
+
+def get_squad_point_budget(
+    level_num: int,
+    *,
+    is_boss: bool = False,
+    is_miniboss: bool = False,
+    bonus_points: int = 0,
+    available_birds: list[str] | None = None,
+) -> int:
+    """Compute allowed Squad Equip Points from low to high:
+    Starts at 5 pts on Lv/Wave 1, rises smoothly on harder levels,
+    grants extra points on Mini-Boss (+2) and Colossal Boss (+4) stages,
+    and caps by the total points of available birds."""
+    lv = max(1, int(level_num))
+    if lv <= 10:
+        base = 4 + lv                          # Lv 1->5, 2->6, 3->7, 4->8, 5->9 (+2 MB=11), ..., 10->14 (+4 Boss=18)
+    elif lv <= 25:
+        base = 14 + (lv - 10) // 2             # Lv 12->15, 15->16 (+2 MB=18), 20->19 (+4 Boss=23), 25->21
+    elif lv <= 60:
+        base = 21 + (lv - 25) // 3             # Lv 30->22 (+4=26), 40->26 (+4=30), 50->29 (+4=33), 60->32
+    elif lv <= 150:
+        base = 32 + (lv - 60) // 6             # Lv 100->38 (+4=42), 150->47 (+4=51)
+    else:
+        base = min(65, 47 + (lv - 150) // 15)  # Lv 200->50 (+4=54), 300->57 (+4=61), 500->65 (+4=69)
+
+    boss_bonus = 4 if is_boss else (2 if is_miniboss else 0)
+    raw = base + boss_bonus + max(0, int(bonus_points))
+    if available_birds is not None:
+        max_avail = sum(get_bird_points(k) for k in dict.fromkeys(available_birds))
+        if max_avail > 0:
+            raw = min(raw, max_avail)
+    return max(1, int(raw))
+
+
+def sanitize_squad_for_budget(
+    squad: list[str],
+    max_points: int,
+    available_birds: list[str],
+    max_count: int = 16,
+) -> list[str]:
+    """Enforce NO DUPLICATES, ownership/availability, and strict total tier-point <= max_points."""
+    avail_set = set(available_birds)
+    out: list[str] = []
+    used: set[str] = set()
+    pts = 0
+    for k in squad:
+        if k in used or k not in avail_set:
+            continue
+        cost = get_bird_points(k)
+        if pts + cost <= max_points and len(out) < max_count:
+            out.append(k)
+            used.add(k)
+            pts += cost
+    return out
+
+
+def build_random_squad_for_budget(
+    max_points: int,
+    available_birds: list[str],
+    rng=None,
+    max_count: int = 16,
+) -> list[str]:
+    """Randomly assemble a valid NO-DUPLICATE squad filling up to max_points cleanly."""
+    import random as _rand
+
+    r = rng if rng is not None else _rand
+    pool = list(dict.fromkeys(available_birds))
+    r.shuffle(pool)
+    out: list[str] = []
+    pts = 0
+    # First pass: pick varied birds across tiers without exceeding budget
+    for k in pool:
+        if len(out) >= max_count:
+            break
+        cost = get_bird_points(k)
+        if pts + cost <= max_points:
+            out.append(k)
+            pts += cost
+        if pts == max_points:
+            break
+    # Second pass: top off any leftover 1-4 points with affordable unused birds
+    if pts < max_points and len(out) < max_count:
+        rem = [k for k in pool if k not in out and get_bird_points(k) <= (max_points - pts)]
+        rem.sort(key=get_bird_points, reverse=True)
+        for k in rem:
+            cost = get_bird_points(k)
+            if pts + cost <= max_points and len(out) < max_count:
+                out.append(k)
+                pts += cost
+    return out
+
+
+_FONT_CACHE: dict[tuple[int, bool], pygame.font.Font] = {}
+
+
+def get_font(size: int, bold: bool = False) -> pygame.font.Font:
+    """Return a cached crisp system font."""
+    key = (size, bold)
+    if key not in _FONT_CACHE:
+        for name in ("segoeui", "arial", "helvetica", "dejavusans", None):
+            try:
+                font = pygame.font.SysFont(name, size, bold=bold)
+                if font is not None:
+                    _FONT_CACHE[key] = font
+                    break
+            except Exception:
+                continue
+        if key not in _FONT_CACHE:
+            _FONT_CACHE[key] = pygame.font.Font(None, size)
+    return _FONT_CACHE[key]
+
+
+def render_outlined_text(
+    text: str,
+    font: pygame.font.Font,
+    color: tuple[int, int, int],
+    outline_color: tuple[int, int, int] = (18, 22, 30),
+    outline_width: int = 2,
+) -> pygame.Surface:
+    """Render readable text with a crisp dark outline."""
+    base = font.render(text, True, color)
+    if outline_width <= 0:
+        return base
+    w, h = base.get_size()
+    surf = pygame.Surface((w + outline_width * 2, h + outline_width * 2), pygame.SRCALPHA)
+    outline_surf = font.render(text, True, outline_color)
+    for dx in range(-outline_width, outline_width + 1):
+        for dy in range(-outline_width, outline_width + 1):
+            if dx * dx + dy * dy <= outline_width * outline_width + 1:
+                surf.blit(outline_surf, (dx + outline_width, dy + outline_width))
+    surf.blit(base, (outline_width, outline_width))
+    return surf

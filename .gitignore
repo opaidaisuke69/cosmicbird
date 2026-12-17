@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.pyo
+.buildozer/
+bin/
+*.log
+*.zip
+save_data.json
+Build_APK_Colab.ipynb

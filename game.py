@@ -1,0 +1,2505 @@
+"""Main Game controller: Campaign (10 durable castles), Endless 50-Bird Squad Builder & Pymunk Physics."""
+
+from __future__ import annotations
+
+import math
+import random
+import pygame
+import pymunk
+
+from background import ParallaxBackground
+from birds import BIRD_ORDER, Bird
+from constants import (
+    CAMERA_FOLLOW_SMOOTH,
+    CAMERA_MAX_X,
+    CAMERA_PAN_SPEED,
+    COLLISION_GROUND,
+    FPS,
+    GOLD,
+    GRAVITY,
+    GROUND_Y,
+    MATERIALS,
+    MIN_COLLISION_IMPULSE,
+    PHYSICS_SUBSTEPS,
+    SCREEN_HEIGHT,
+    SCREEN_WIDTH,
+    SETTLE_GRACE_SECONDS,
+    SPACE_DAMPING,
+    SPACE_ITERATIONS,
+    UNUSED_BIRD_BONUS,
+    WORLD_WIDTH,
+    BIRD_TIER_CATEGORIES,
+    build_random_squad_for_budget,
+    filter_birds_by_tier,
+    get_bird_points,
+    get_bird_tier,
+    get_squad_point_budget,
+    get_squad_points,
+    sanitize_squad_for_budget,
+)
+from entities import (
+    AstaAntiMagicEffect,
+    AthenaArrow,
+    Block,
+    BossChest,
+    CastleFlag,
+    ChronoSphere,
+    DyingPigEffect,
+    EggBomb,
+    GojoDomainEffect,
+    NoelleWaterMagicEffect,
+    Pig,
+    SpecialProjectile,
+    SukunaDomainEffect,
+    TimeVanishEffect,
+    VoidVanishEffect,
+    YamiDarkMagicEffect,
+    YunoWindMagicEffect,
+)
+from levels import (
+    CAMPAIGN_LEVEL_COUNT,
+    ENDLESS_MAX_WAVE,
+    ENDLESS_MILESTONES,
+    Level,
+    generate_endless_level,
+    get_bird_damage_scale_for_level,
+    get_campaign_levels,
+    get_endless_squad_size,
+    load_save_data,
+    reset_save_data,
+    write_save_data,
+)
+from particles import ParticleSystem
+from shop_data import (
+    LIMITED_CHARACTER_INFO,
+    LIMITED_CHARACTER_KEYS,
+    POTION_BY_KEY,
+    POTION_ORDER,
+    WHEEL_SEGMENTS,
+    WHEEL_SPIN10_COST_EMERALDS,
+    WHEEL_SPIN_COST_EMERALDS,
+    compute_level_clear_rewards,
+    roll_emerald_wheel,
+)
+from shop_ui import draw_shop_screen
+from slingshot import Slingshot
+from slingshot_skins import SLINGSHOT_SKIN_BY_KEY, SLINGSHOT_SKINS
+from sounds import SoundManager
+from ui import Button, UIManager
+
+
+class Game:
+    """Cosmic Birds — Cosmic Bird X Jujutsu Kaisen, 6 Divine Guardians, 52 Birds, Campaign & Endless."""
+
+    def __init__(self, headless: bool = False) -> None:
+        if not pygame.get_init():
+            pygame.mixer.pre_init(frequency=22050, size=-16, channels=2, buffer=512)
+            pygame.init()
+        self.headless = headless
+        saved = load_save_data()
+        self.is_fullscreen: bool = bool(saved.get("fullscreen", False))
+        if headless:
+            self.screen = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        else:
+            pygame.display.set_caption("Cosmic Birds — Made by Edrian Magan")
+            self._apply_display_mode(self.is_fullscreen)
+        self.world_surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        self.clock = pygame.time.Clock()
+        self.running = True
+
+        self.levels = get_campaign_levels()
+        self.current_level_idx: int = 0
+        self.campaign_page: int = 0
+        self.active_level: Level = self.levels[0]
+
+        # Mode & persistent records + Gold/Emerald Shop Economy!
+        self.mode: str = "campaign"  # "campaign" or "endless"
+        self.best_stars: dict[int, int] = saved["campaign_stars"]
+        self.best_scores: dict[int, int] = saved["campaign_scores"]
+        self.endless_best_wave: int = saved["endless_best_wave"]
+        self.endless_best_score: int = saved["endless_best_score"]
+
+        # Persistent Currency, 50 Slingshot Skins, Potions & 0.5% Emerald Wheel Collab Characters
+        self.gold: int = int(saved["gold"])
+        self.emeralds: int = int(saved["emeralds"])
+        self.owned_slingshots: list[str] = list(saved["owned_slingshots"])
+        self.equipped_slingshot: str = str(saved["equipped_slingshot"])
+        self.potions: dict[str, int] = dict(saved["potions"])
+        self.unlocked_limited: list[str] = list(saved["unlocked_limited"])
+        self.campaign_champion: str | None = saved["campaign_champion"]
+        self.wheel_spins: int = int(saved["wheel_spins"])
+
+        # Shop UI & Animated 0.5% Emerald Wheel State
+        self.state_before_shop: str = "title"
+        self.shop_tab: str = "slingshots"  # "slingshots" | "potions" | "wheel"
+        self.shop_skin_page: int = 0
+        self.shop_selected_skin: str = self.equipped_slingshot
+        self.shop_flash_msg: str = ""
+        self.shop_flash_timer: float = 0.0
+        self.wheel_angle: float = 0.0
+        self.wheel_spinning: bool = False
+        self.wheel_spin_timer: float = 0.0
+        self.wheel_spin_dur: float = 2.65
+        self.wheel_start_angle: float = 0.0
+        self.wheel_target_angle: float = 0.0
+        self.wheel_pending_rolls: list[int] = []
+        self.wheel_last_msg: str = ""
+        self.wheel_last_jackpot: bool = False
+        self._wheel_last_peg: int = 0
+        self.lobby_spotlight_key: str | None = None
+        self._reset_confirm_timer: float = 0.0
+
+        # Active Battle Potions & Level Currency Loot Tracking
+        self.active_potions: set[str] = set()
+        self.level_gold_earned: int = 0
+        self.level_emeralds_earned: int = 0
+        self.level_chest_opened: bool = False
+        self.chests: list[BossChest] = []
+
+        # Unified Campaign & Endless Squad Builder (Point Budget + NO DUPLICATES!)
+        self.selector_mode: str = "endless"  # "campaign" or "endless"
+        self.selector_category: str = "all"  # "all", "Legendary", "Exotic", "Epic", "Rare", "Common"
+        self.campaign_select_level_idx: int = 0
+        self.campaign_selected_squad: list[str] = list(saved["campaign_squad"])
+        self._active_campaign_custom_squad: list[str] | None = None
+        self.selector_flash_msg: str = ""
+        self.selector_flash_timer: float = 0.0
+
+        self.endless_wave: int = 1
+        self.endless_total_score: int = 0
+        self.endless_bonus_birds: int = 0
+        self.endless_selected_squad: list[str] = list(saved["endless_squad"])
+        self.endless_select_page: int = 0
+        self.endless_select_for_next_wave: bool = False
+        self.endless_start_milestone_idx: int = 0
+
+        self.background = ParallaxBackground("meadow")
+        self.particles = ParticleSystem()
+        self.slingshot = Slingshot()
+        self.slingshot.set_skin(self.equipped_slingshot)
+        self.sounds = SoundManager(enabled=(not headless))
+        self.ui = UIManager()
+        self._ambient_spark_timer: float = 0.0
+
+        # Physics world & entities
+        self.space: pymunk.Space = pymunk.Space()
+        self.blocks: list[Block] = []
+        self.pigs: list[Pig] = []
+        self.dying_pigs: list[DyingPigEffect] = []
+        self.time_vanishes: list[TimeVanishEffect] = []
+        self.void_vanishes: list[VoidVanishEffect] = []
+        self.flags: list[CastleFlag] = []
+        self.active_birds: list[Bird] = []
+        self.eggs: list[EggBomb] = []
+        self.projectiles: list[SpecialProjectile] = []
+        self.chrono_spheres: list[ChronoSphere] = []
+        self.athena_arrows: list[AthenaArrow] = []
+        self.gojo_domains: list[GojoDomainEffect] = []
+        self._gojo_skill_bag: list[str] = []
+        self._gojo_forced_skill: str | None = None
+        self.sukuna_domains: list[SukunaDomainEffect] = []
+        self._sukuna_skill_bag: list[str] = []
+        self._sukuna_forced_skill: str | None = None
+        self.yami_dark_magics: list[YamiDarkMagicEffect] = []
+        self._yami_skill_bag: list[str] = []
+        self._yami_forced_skill: str | None = None
+        self.yuno_wind_magics: list[YunoWindMagicEffect] = []
+        self._yuno_skill_bag: list[str] = []
+        self._yuno_forced_skill: str | None = None
+        self.asta_anti_magics: list[AstaAntiMagicEffect] = []
+        self._asta_skill_bag: list[str] = []
+        self._asta_forced_skill: str | None = None
+        self.noelle_water_magics: list[NoelleWaterMagicEffect] = []
+        self._noelle_skill_bags: dict[str, list[str]] = {}
+        self._noelle_forced_skill: str | None = None
+        self.noelle_picker_open: bool = False
+        self.bird_damage_scale: float = 1.0
+
+        # Deferred collision queues (processed safely AFTER space.step)
+        self._pending_damage: list[tuple[Block | Pig, float]] = []
+        self._pending_bird_impacts: list[tuple[Bird, object, float]] = []
+        self._pending_egg_detonations: list[EggBomb] = []
+        self._pending_proj_impacts: list[SpecialProjectile] = []
+        self._pending_bubble_crashes: list[tuple[float, float]] = []
+        self._delayed_tnt: list[tuple[float, Block]] = []
+        self._pre_impact_speed: dict[tuple[int, int], float] = {}
+
+        # State machine: title, campaign, endless_select, playing, paused, guide, victory, gameover
+        self.state: str = "title"
+        self.state_before_guide: str = "title"
+        self.state_before_selector: str = "title"
+        self.guide_page: int = 0
+        self.turn_phase: str = "aiming"  # aiming, flying, settling, victory_bonus
+        self.anim_time: float = 0.0
+        self.settle_grace_timer: float = 0.0
+        self.settle_wait_timer: float = 0.0
+        self.victory_elapsed: float = 0.0
+        self.bonus_timer: float = 0.0
+
+        self.score: int = 0
+        self.destruction_score: int = 0
+        self.bonus_score: int = 0
+        self.unused_birds_awarded: int = 0
+
+        self.cam_x: float = 0.0
+        self.cam_target_x: float = 0.0
+        self.cam_manual_override: bool = False
+        self.intro_pan_timer: float = 0.0
+        self.panning_sky: bool = False
+        self.pan_last_mouse_x: int = 0
+
+        self._active_ui_buttons: list[Button] = []
+
+        # Scenic title backdrop & Lobby theme music
+        self._load_level(0, start_playing=False)
+        self._sync_lobby_music()
+
+    def _sync_lobby_music(self) -> None:
+        """Play upbeat lobby theme in menu/lobby/shop screens and fade out cleanly during gameplay."""
+        in_lobby = (
+            self.state in ("title", "campaign", "endless_select")
+            or (self.state == "guide" and self.state_before_guide in ("title", "campaign", "endless_select"))
+            or (self.state == "shop" and self.state_before_shop in ("title", "campaign", "endless_select", "victory"))
+        )
+        if in_lobby:
+            self.sounds.start_lobby_music(volume=0.58, fade_ms=450)
+        else:
+            self.sounds.stop_lobby_music(fade_ms=400)
+
+    @property
+    def current_level(self) -> Level:
+        return self.active_level
+
+    def _apply_display_mode(self, fullscreen: bool) -> None:
+        """Apply scaled Fullscreen or resizable Windowed display keeping exact 1280x720 logical coordinates!"""
+        if self.headless:
+            return
+        flags_try = (
+            (pygame.FULLSCREEN | pygame.SCALED, pygame.FULLSCREEN)
+            if fullscreen
+            else (pygame.RESIZABLE | pygame.SCALED, 0)
+        )
+        for fl in flags_try:
+            try:
+                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), fl)
+                return
+            except pygame.error:
+                continue
+        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+
+    def toggle_fullscreen(self) -> None:
+        """Toggle between Fullscreen & Windowed UI modes seamlessly (UI button or F11 / Alt+Enter)."""
+        self.is_fullscreen = not self.is_fullscreen
+        self._apply_display_mode(self.is_fullscreen)
+        self._save_records()
+
+    def reset_local_save(self) -> None:
+        """Reset this PC's local save back to zero score, 0 stars, starter Gold/Emeralds & clean 5-pt squads."""
+        fresh = reset_save_data()
+        self.best_stars = dict(fresh["campaign_stars"])
+        self.best_scores = dict(fresh["campaign_scores"])
+        self.endless_best_wave = int(fresh["endless_best_wave"])
+        self.endless_best_score = int(fresh["endless_best_score"])
+        self.campaign_selected_squad = list(fresh["campaign_squad"])
+        self.endless_selected_squad = list(fresh["endless_squad"])
+        self._active_campaign_custom_squad = None
+        self.gold = int(fresh["gold"])
+        self.emeralds = int(fresh["emeralds"])
+        self.owned_slingshots = list(fresh["owned_slingshots"])
+        self.equipped_slingshot = str(fresh["equipped_slingshot"])
+        self.slingshot.set_skin(self.equipped_slingshot)
+        self.potions = dict(fresh["potions"])
+        self.unlocked_limited = list(fresh["unlocked_limited"])
+        self.campaign_champion = fresh["campaign_champion"]
+        self.wheel_spins = 0
+        self._reset_confirm_timer = 0.0
+
+    def _save_records(self) -> None:
+        if not self.headless:
+            write_save_data(
+                self.best_stars,
+                self.best_scores,
+                self.endless_best_wave,
+                self.endless_best_score,
+                self.endless_selected_squad,
+                campaign_squad=self.campaign_selected_squad,
+                gold=self.gold,
+                emeralds=self.emeralds,
+                owned_slingshots=self.owned_slingshots,
+                equipped_slingshot=self.equipped_slingshot,
+                potions=self.potions,
+                unlocked_limited=self.unlocked_limited,
+                campaign_champion=self.campaign_champion,
+                wheel_spins=self.wheel_spins,
+                fullscreen=self.is_fullscreen,
+            )
+
+    def _init_physics_space(self) -> None:
+        self.space = pymunk.Space()
+        self.space.gravity = (0.0, GRAVITY)
+        self.space.iterations = SPACE_ITERATIONS
+        self.space.damping = SPACE_DAMPING
+        self.space.sleep_time_threshold = 0.45
+        self.space.idle_speed_threshold = 8.0
+
+        ground = pymunk.Segment(
+            self.space.static_body,
+            (-400.0, float(GROUND_Y + 4)),
+            (float(WORLD_WIDTH + 400), float(GROUND_Y + 4)),
+            4.0,
+        )
+        ground.friction = 0.96
+        ground.elasticity = 0.14
+        ground.collision_type = COLLISION_GROUND
+        self.space.add(ground)
+
+        if hasattr(self.space, "on_collision"):
+            self.space.on_collision(None, None, pre_solve=self._on_pre_solve, post_solve=self._on_post_solve)
+        else:
+            handler = self.space.add_default_collision_handler()
+            handler.pre_solve = self._on_pre_solve
+            handler.post_solve = self._on_post_solve
+
+    def get_bird_damage_scale(self, lvl: Level | None = None) -> float:
+        """Nerfed bird additional damage scaling: Wall Armor is ALWAYS strictly higher than Bird Power on level >= 2!"""
+        lv = lvl or self.active_level
+        return get_bird_damage_scale_for_level(lv.number, lv.durability_scale, is_endless=lv.is_endless)
+
+    def _setup_level_instance(
+        self,
+        lvl: Level,
+        start_playing: bool = True,
+        custom_birds: list[str] | None = None,
+    ) -> None:
+        self.active_level = lvl
+        self.bird_damage_scale = self.get_bird_damage_scale(lvl)
+        self._init_physics_space()
+        self.particles.clear()
+        self.background.set_theme(lvl.theme)
+
+        self.blocks, self.pigs = lvl.spawn(self.space)
+        for blk in self.blocks:
+            blk.level_damage_boost = self.bird_damage_scale
+        self.dying_pigs.clear()
+        self.time_vanishes.clear()
+        self.void_vanishes.clear()
+        self.flags = [
+            CastleFlag(
+                ban.x,
+                ban.y,
+                color=ban.color,
+                trim=ban.trim,
+                pole_h=ban.pole_h,
+                blocks=self.blocks,
+                phase_offset=idx * 1.35,
+            )
+            for idx, ban in enumerate(lvl.banners)
+        ]
+        self.chests = [
+            BossChest(
+                ch.x,
+                ch.y,
+                is_colossal=ch.is_colossal,
+                gold_reward=ch.gold_reward,
+                emerald_reward=ch.emerald_reward,
+            )
+            for ch in getattr(lvl, "chests", [])
+        ]
+        self.active_potions.clear()
+        self.slingshot.launch_power_mult = 1.0
+        self.slingshot.set_skin(self.equipped_slingshot)
+        self.level_gold_earned = 0
+        self.level_emeralds_earned = 0
+        self.level_chest_opened = False
+        self.active_birds.clear()
+        self.eggs.clear()
+        self.projectiles.clear()
+        self.chrono_spheres.clear()
+        self.athena_arrows.clear()
+        self.gojo_domains.clear()
+        self.sukuna_domains.clear()
+        self.yami_dark_magics.clear()
+        self.yuno_wind_magics.clear()
+        self.asta_anti_magics.clear()
+        for nwm in self.noelle_water_magics:
+            nwm.restore_bubble_sensors()
+        self.noelle_water_magics.clear()
+        self.noelle_picker_open = False
+        self._pending_damage.clear()
+        self._pending_bird_impacts.clear()
+        self._pending_egg_detonations.clear()
+        self._pending_proj_impacts.clear()
+        self._pending_bubble_crashes.clear()
+        self._delayed_tnt.clear()
+
+        lineup = list(dict.fromkeys(custom_birds)) if custom_birds else list(lvl.birds)
+        if (
+            custom_birds is None
+            and (not lvl.is_endless)
+            and self.campaign_champion
+            and self.campaign_champion in self.unlocked_limited
+            and self.campaign_champion not in lineup
+        ):
+            lineup.insert(0, self.campaign_champion)
+        self.slingshot.reset_with_lineup(lineup)
+        self.sounds.preload_birds(lineup)
+
+        self.score = 0
+        self.destruction_score = 0
+        self.bonus_score = 0
+        self.unused_birds_awarded = 0
+        self.settle_grace_timer = SETTLE_GRACE_SECONDS
+        self.settle_wait_timer = 0.0
+        self.victory_elapsed = 0.0
+        self.bonus_timer = 0.0
+        self.turn_phase = "aiming"
+
+        if start_playing:
+            self.state = "playing"
+            self.cam_x = min(CAMERA_MAX_X, 820.0)
+            self.cam_target_x = 0.0
+            self.intro_pan_timer = 0.85
+            self.cam_manual_override = False
+        else:
+            self.state = "title"
+            self.cam_x = 240.0
+            self.cam_target_x = 240.0
+        self._sync_lobby_music()
+
+    def _get_available_birds(self) -> list[str]:
+        return [k for k in BIRD_ORDER if (k not in LIMITED_CHARACTER_KEYS) or (k in self.unlocked_limited)]
+
+    def _get_selector_context(self) -> tuple[str, int, bool, bool, int, list[str]]:
+        """Return (mode, level_or_wave_num, is_boss, is_miniboss, max_points, squad_ref) for unified Squad Selector."""
+        avail = self._get_available_birds()
+        if self.selector_mode == "campaign":
+            lvl = self.levels[self.campaign_select_level_idx % len(self.levels)]
+            max_pts = get_squad_point_budget(
+                lvl.number,
+                is_boss=bool(lvl.is_boss_level),
+                is_miniboss=bool(lvl.is_miniboss_level),
+                bonus_points=0,
+                available_birds=avail,
+            )
+            return ("campaign", lvl.number, bool(lvl.is_boss_level), bool(lvl.is_miniboss_level), max_pts, self.campaign_selected_squad)
+        target_wave = self.endless_wave + 1 if self.endless_select_for_next_wave else self.endless_wave
+        is_boss = (target_wave % 10 == 0)
+        is_mb = (target_wave % 5 == 0) and not is_boss
+        max_pts = get_squad_point_budget(
+            target_wave,
+            is_boss=is_boss,
+            is_miniboss=is_mb,
+            bonus_points=self.endless_bonus_birds * 2,
+            available_birds=avail,
+        )
+        return ("endless", target_wave, is_boss, is_mb, max_pts, self.endless_selected_squad)
+
+    def _set_selector_flash(self, msg: str, dur: float = 2.4) -> None:
+        self.selector_flash_msg = msg
+        self.selector_flash_timer = dur
+
+    def _load_level(self, level_idx: int, start_playing: bool = True, custom_birds: list[str] | None = None) -> None:
+        self.mode = "campaign"
+        self.current_level_idx = level_idx % len(self.levels)
+        self._active_campaign_custom_squad = list(custom_birds) if custom_birds else None
+        self._setup_level_instance(self.levels[self.current_level_idx], start_playing=start_playing, custom_birds=custom_birds)
+
+    def open_campaign_selector(self, level_idx: int) -> None:
+        """Open the unified Point-Budget No-Duplicate Bird Selector for ANY Campaign Level (1–500)!"""
+        self.slingshot.cancel_drag()
+        self.panning_sky = False
+        self.selector_mode = "campaign"
+        self.campaign_select_level_idx = level_idx % len(self.levels)
+        self.state_before_selector = self.state if self.state in ("campaign", "victory", "paused") else "campaign"
+        self.endless_select_for_next_wave = False
+        avail = self._get_available_birds()
+        lvl = self.levels[self.campaign_select_level_idx]
+        max_pts = get_squad_point_budget(
+            lvl.number,
+            is_boss=bool(lvl.is_boss_level),
+            is_miniboss=bool(lvl.is_miniboss_level),
+            available_birds=avail,
+        )
+        self.campaign_selected_squad = sanitize_squad_for_budget(self.campaign_selected_squad, max_pts, avail)
+        self.selector_flash_msg = ""
+        self.selector_flash_timer = 0.0
+        self.state = "endless_select"
+        self._sync_lobby_music()
+
+    def open_endless_selector(self, for_next_wave: bool = False) -> None:
+        """Open the unified Point-Budget No-Duplicate Bird Selector + Unlimited Wave Selector (1–∞)!"""
+        self.slingshot.cancel_drag()
+        self.panning_sky = False
+        self.selector_mode = "endless"
+        self.state_before_selector = self.state
+        self.endless_select_for_next_wave = for_next_wave
+        if not for_next_wave:
+            self.endless_wave = max(1, int(self.endless_wave))
+            self.endless_total_score = 0
+            self.endless_bonus_birds = 0
+        avail = self._get_available_birds()
+        target_wave = self.endless_wave + 1 if for_next_wave else self.endless_wave
+        is_boss = (target_wave % 10 == 0)
+        is_mb = (target_wave % 5 == 0) and not is_boss
+        max_pts = get_squad_point_budget(
+            target_wave,
+            is_boss=is_boss,
+            is_miniboss=is_mb,
+            bonus_points=self.endless_bonus_birds * 2,
+            available_birds=avail,
+        )
+        self.endless_selected_squad = sanitize_squad_for_budget(self.endless_selected_squad, max_pts, avail)
+        self.selector_flash_msg = ""
+        self.selector_flash_timer = 0.0
+        self.state = "endless_select"
+        self._sync_lobby_music()
+
+    def start_endless_run(self, custom_birds: list[str] | None = None, seed: int | None = None, start_wave: int | None = None) -> None:
+        self.mode = "endless"
+        self.endless_wave = max(1, int(start_wave if start_wave is not None else self.endless_wave))
+        self.endless_total_score = 0
+        self.endless_bonus_birds = 0
+        avail = self._get_available_birds()
+        is_boss = (self.endless_wave % 10 == 0)
+        is_mb = (self.endless_wave % 5 == 0) and not is_boss
+        max_pts = get_squad_point_budget(self.endless_wave, is_boss=is_boss, is_miniboss=is_mb, available_birds=avail)
+        raw_sq = custom_birds if custom_birds is not None else self.endless_selected_squad
+        squad = sanitize_squad_for_budget(raw_sq, max_pts, avail) if raw_sq else build_random_squad_for_budget(max_pts, avail)
+        lvl = generate_endless_level(self.endless_wave, custom_birds=squad or None, bonus_birds=0, seed=seed)
+        self._setup_level_instance(lvl, start_playing=True)
+
+    def _load_next_endless_wave(self, seed: int | None = None) -> None:
+        self.mode = "endless"
+        self.endless_wave += 1
+        avail = self._get_available_birds()
+        is_boss = (self.endless_wave % 10 == 0)
+        is_mb = (self.endless_wave % 5 == 0) and not is_boss
+        max_pts = get_squad_point_budget(
+            self.endless_wave,
+            is_boss=is_boss,
+            is_miniboss=is_mb,
+            bonus_points=self.endless_bonus_birds * 2,
+            available_birds=avail,
+        )
+        squad = sanitize_squad_for_budget(self.endless_selected_squad, max_pts, avail)
+        if not squad:
+            squad = build_random_squad_for_budget(max_pts, avail)
+        self.endless_selected_squad = list(squad)
+        lvl = generate_endless_level(self.endless_wave, custom_birds=squad, bonus_birds=self.endless_bonus_birds, seed=seed)
+        self._setup_level_instance(lvl, start_playing=True)
+
+    # ------------------------------------------------------------------
+    # Physics Collisions, Damage, Special Projectiles & Explosions
+    # ------------------------------------------------------------------
+
+    def _on_pre_solve(self, arbiter: pymunk.Arbiter, space: pymunk.Space, data: dict) -> bool:
+        shape_a, shape_b = arbiter.shapes
+        rel_v = (shape_a.body.velocity - shape_b.body.velocity).length
+        self._pre_impact_speed[(id(shape_a), id(shape_b))] = float(rel_v)
+        return True
+
+    def _on_post_solve(self, arbiter: pymunk.Arbiter, space: pymunk.Space, data: dict) -> None:
+        shape_a, shape_b = arbiter.shapes
+        rel_speed = self._pre_impact_speed.pop((id(shape_a), id(shape_b)), 0.0)
+        if self.settle_grace_timer > 0.0:
+            return
+
+        ent_a = getattr(shape_a, "entity", None)
+        ent_b = getattr(shape_b, "entity", None)
+        impulse = float(arbiter.total_impulse.length)
+
+        if isinstance(ent_a, EggBomb) and ent_a.alive and not ent_a.detonated:
+            self._pending_egg_detonations.append(ent_a)
+            return
+        if isinstance(ent_b, EggBomb) and ent_b.alive and not ent_b.detonated:
+            self._pending_egg_detonations.append(ent_b)
+            return
+
+        if isinstance(ent_a, SpecialProjectile) and ent_a.alive and not ent_a.detonated:
+            self._pending_proj_impacts.append(ent_a)
+            return
+        if isinstance(ent_b, SpecialProjectile) and ent_b.alive and not ent_b.detonated:
+            self._pending_proj_impacts.append(ent_b)
+            return
+
+        if isinstance(ent_a, Bird) and ent_a.alive:
+            self._pending_bird_impacts.append((ent_a, ent_b, impulse))
+        if isinstance(ent_b, Bird) and ent_b.alive:
+            self._pending_bird_impacts.append((ent_b, ent_a, impulse))
+
+        # Ignore static resting weight between motionless heavy Iron/Reinforced blocks!
+        if rel_speed < 62.0 or impulse < MIN_COLLISION_IMPULSE:
+            return
+
+        base_dmg = (impulse - MIN_COLLISION_IMPULSE) * 0.115
+        fury_mult = 1.65 if "fury_elixir" in self.active_potions else 1.0
+
+        for target, hitter in ((ent_a, ent_b), (ent_b, ent_a)):
+            if isinstance(target, Block) and target.alive:
+                if isinstance(hitter, Bird):
+                    mult = hitter.get_material_multiplier(target.material) * fury_mult
+                    dmg = base_dmg * mult
+                    # Guarantee a fast direct bird strike ALWAYS visibly dents/damages even high-tier walls!
+                    if rel_speed >= 220.0 and target.material != "tnt":
+                        spd_fac = min(1.6, rel_speed / 520.0)
+                        eff_scale = max(0.25, target.cfg["damage_scale"] * target.level_damage_boost)
+                        min_wall_raw = (target.max_hp / eff_scale) * min(0.55, 0.15 * mult * spd_fac)
+                        dmg = max(dmg, min_wall_raw)
+                    self._pending_damage.append((target, dmg))
+                else:
+                    self._pending_damage.append((target, base_dmg * (1.25 if "fury_elixir" in self.active_potions else 1.0)))
+            elif isinstance(target, Pig) and target.alive:
+                # High-altitude fall slam from Noelle's Undine Water Bubbles deals lethal crash + aqua splash shockwave!
+                if getattr(target, "water_bubble_drop_armed", False) and rel_speed >= 140.0:
+                    target.water_bubble_drop_armed = False
+                    drop_dmg = max(base_dmg * 2.8, target.max_hp * 1.15, 190.0)
+                    self._pending_damage.append((target, drop_dmg))
+                    self._pending_bubble_crashes.append((float(target.body.position.x), float(target.body.position.y)))
+                    continue
+                # Pigs safely inside intact castle walls cannot be harmed by wall shocks or phasing!
+                if self.is_pig_inside_wall(target):
+                    continue
+                # Vanish-Immune Bosses & Mini-Bosses resist vacuumed debris flung by Yami's Black Moon vortex!
+                if (target.is_boss or target.is_miniboss) and not isinstance(hitter, Bird):
+                    if any(d.alive and d.skill_key == "black_moon" for d in self.yami_dark_magics):
+                        continue
+                pig_mult = (1.65 * fury_mult) if isinstance(hitter, Bird) else 1.45
+                self._pending_damage.append((target, base_dmg * pig_mult))
+
+    def is_pig_inside_wall(self, pig: Pig) -> bool:
+        """Return True if a pig is enclosed inside intact structural castle walls (left + right + roof)."""
+        if not pig.alive:
+            return False
+        px, py = float(pig.body.position.x), float(pig.body.position.y)
+        r = pig.radius
+        has_left = False
+        has_right = False
+        has_roof = False
+
+        for blk in self.blocks:
+            if not blk.alive or blk.material == "tnt":
+                continue
+            # Collapsed / heavily tilted blocks no longer form a protective chamber
+            ang = ((float(blk.body.angle) + math.pi) % math.tau) - math.pi
+            if abs(ang) > 0.58:
+                continue
+            bx, by = float(blk.body.position.x), float(blk.body.position.y)
+            hw = blk.width * 0.5
+            hh = blk.height * 0.5
+
+            # Side wall check: block vertically covers pig torso and stands within bay width
+            if (by + hh) >= (py - 22.0) and (by - hh) <= (py + 22.0):
+                if (bx + hw) <= (px - r * 0.25) and (px - (bx + hw)) <= 195.0:
+                    has_left = True
+                elif (bx - hw) >= (px + r * 0.25) and ((bx - hw) - px) <= 195.0:
+                    has_right = True
+
+            # Roof check: block rests above pig and spans horizontally over pig center
+            if (by + hh) <= (py + 6.0) and (py - (by + hh)) <= 135.0:
+                if (bx - hw) <= (px + 18.0) and (bx + hw) >= (px - 18.0):
+                    has_roof = True
+
+            if has_left and has_right and has_roof:
+                return True
+        return False
+
+    def is_wall_between(self, origin: tuple[float, float], pig: Pig) -> bool:
+        """Return True if any intact non-TNT wall block lies along the line from origin to pig."""
+        if not pig.alive:
+            return False
+        px, py = float(pig.body.position.x), float(pig.body.position.y)
+        ox, oy = float(origin[0]), float(origin[1])
+        if math.hypot(px - ox, py - oy) <= pig.radius + 6.0:
+            return False
+        hits = self.space.segment_query((ox, oy), (px, py), 2.0, pymunk.ShapeFilter())
+        for hit in hits:
+            ent = getattr(hit.shape, "entity", None)
+            if isinstance(ent, Block) and ent.alive and ent.material != "tnt":
+                if 0.01 < hit.alpha < 0.99:
+                    return True
+        return False
+
+    def can_affect_pig(self, pig: Pig, origin: tuple[float, float] | None = None, show_shield: bool = False) -> bool:
+        """Return True only if pig is NOT sheltered inside an intact wall chamber or behind a solid wall."""
+        if not pig.alive:
+            return False
+        shielded = self.is_pig_inside_wall(pig)
+        if not shielded and origin is not None:
+            shielded = self.is_wall_between(origin, pig)
+        if shielded:
+            if show_shield and self.anim_time - getattr(pig, "_last_shield_fx", -9.0) >= 0.28:
+                pig._last_shield_fx = self.anim_time  # type: ignore[attr-defined]
+                self.particles.spawn_ring(
+                    float(pig.body.position.x),
+                    float(pig.body.position.y),
+                    pig.radius * 1.5,
+                    (148, 224, 255),
+                    duration=0.22,
+                    width=3,
+                    fill_alpha=36,
+                )
+            return False
+        return True
+
+    def get_affectable_pigs(self, origin: tuple[float, float] | None = None) -> set[int]:
+        """Snapshot IDs of pigs vulnerable to an attack BEFORE the attack removes protective wall blocks."""
+        return {id(p) for p in self.pigs if p.alive and self.can_affect_pig(p, origin, show_shield=False)}
+
+    def _process_pending_physics_events(self) -> None:
+        if self._pending_bird_impacts:
+            impacts = self._pending_bird_impacts[:]
+            self._pending_bird_impacts.clear()
+            for bird, other, imp in impacts:
+                if bird.alive:
+                    bird.on_collision(self, other, imp)
+
+        if self._pending_bubble_crashes:
+            crashes = self._pending_bubble_crashes[:]
+            self._pending_bubble_crashes.clear()
+            for cx_b, cy_b in crashes:
+                self.particles.spawn_noelle_water_burst(cx_b, cy_b, radius=38.0, mode="undine")
+                self.particles.spawn_ring(cx_b, cy_b, 132.0, (78, 252, 246), duration=0.34, width=6, fill_alpha=62)
+                self.particles.add_shake(7.5)
+                for blk in list(self.blocks):
+                    if not blk.alive:
+                        continue
+                    bx, by = float(blk.body.position.x), float(blk.body.position.y)
+                    if math.hypot(bx - cx_b, by - cy_b) <= 124.0:
+                        eff_m = max(0.25, blk.cfg["damage_scale"] * blk.level_damage_boost)
+                        if blk.take_damage(max(130.0, (blk.max_hp * 0.65) / eff_m)):
+                            self._destroy_block(blk)
+                        else:
+                            blk.body.activate()
+                            blk.body.velocity = (random.uniform(-220.0, 220.0), random.uniform(-240.0, -90.0))
+
+        if self._pending_egg_detonations:
+            eggs = self._pending_egg_detonations[:]
+            self._pending_egg_detonations.clear()
+            for egg in eggs:
+                if egg.alive and not egg.detonated:
+                    egg.detonated = True
+                    px, py = float(egg.body.position.x), float(egg.body.position.y)
+                    egg.remove_from_space()
+                    self.trigger_explosion(px, py, radius=egg.explosion_radius, force=egg.explosion_force, damage=egg.explosion_damage, shake=16.0, label="AEGIS BLAST!")
+
+        if self._pending_proj_impacts:
+            projs = self._pending_proj_impacts[:]
+            self._pending_proj_impacts.clear()
+            for proj in projs:
+                if not proj.alive or proj.detonated:
+                    continue
+                px, py = float(proj.body.position.x), float(proj.body.position.y)
+                k = proj.kind
+                if k == "cluster" and proj.bounces < 1:
+                    proj.bounces += 1
+                    continue
+                proj.detonated = True
+                proj.remove_from_space()
+                if k == "acid":
+                    self._acid_splash(px, py)
+                elif k in ("meteor", "napalm"):
+                    self.trigger_explosion(px, py, radius=138.0, force=1250.0, damage=165.0, shake=11.0, label="")
+                elif k in ("cluster", "mortar"):
+                    self.trigger_explosion(px, py, radius=155.0, force=1450.0, damage=185.0, shake=13.0, label="")
+                elif k == "anchor":
+                    self.sounds.play("hit_metal", volume=0.95)
+                    self.apply_radial_impulse(px, py, radius=165.0, force=1850.0, damage=250.0, chain_tnt=True)
+                    self.particles.spawn_ring(px, py, 165.0, (192, 208, 226), duration=0.35, width=9, fill_alpha=75)
+                    self.particles.add_shake(16.0)
+                elif k == "cannon":
+                    self.sounds.play("explosion", volume=0.82)
+                    self.apply_radial_impulse(px, py, radius=145.0, force=1750.0, damage=235.0, chain_tnt=True)
+                    self.particles.spawn_explosion(px, py, radius=125.0, shake=13.0)
+                elif k == "plasma":
+                    self.trigger_explosion(px, py, radius=185.0, force=1650.0, damage=215.0, shake=15.0, label="PLASMA!")
+                elif k == "solar_meteor":
+                    self.trigger_explosion(px, py, radius=240.0, force=2350.0, damage=295.0, shake=18.0, label="SOLAR IMPACT!")
+                    self.particles.spawn_ring(px, py, 250.0, GOLD, duration=0.38, width=10, fill_alpha=85)
+                elif k == "big_solar_meteor":
+                    self.trigger_explosion(px, py, radius=255.0, force=2450.0, damage=320.0, shake=20.0, label="SOLAR METEOR!")
+                    self.particles.spawn_ring(px, py, 270.0, GOLD, duration=0.40, width=10, fill_alpha=88)
+                    self.particles.spawn_ring(px, py, 195.0, (255, 128, 32), duration=0.32, width=8, fill_alpha=75)
+                elif k == "massive_solar_meteor":
+                    self.trigger_explosion(px, py, radius=390.0, force=3350.0, damage=485.0, shake=28.0, label="MASSIVE SUN METEOR!")
+                    self.particles.spawn_ring(px, py, 410.0, (255, 255, 255), duration=0.48, width=14, fill_alpha=105)
+                    self.particles.spawn_ring(px, py, 330.0, GOLD, duration=0.42, width=12, fill_alpha=95)
+                    self.particles.spawn_ring(px, py, 240.0, (255, 118, 24), duration=0.36, width=9, fill_alpha=85)
+                    for deg in range(0, 360, 30):
+                        ang = math.radians(deg)
+                        self.particles.spawn_beam((px, py), (px + math.cos(ang) * 370.0, py + math.sin(ang) * 370.0), color=GOLD, width=11, duration=0.40)
+                elif k == "aegis_spear":
+                    self.trigger_explosion(px, py, radius=145.0, force=1550.0, damage=225.0, shake=11.0, label="")
+                    self.particles.spawn_ring(px, py, 140.0, (255, 234, 128), duration=0.26, width=7, fill_alpha=70)
+                elif k == "soul_orb":
+                    self.trigger_explosion(px, py, radius=220.0, force=2200.0, damage=275.0, shake=16.0, label="SOUL BLAST!")
+                    self.particles.spawn_ring(px, py, 225.0, (76, 218, 255), duration=0.36, width=9, fill_alpha=80)
+                elif k in ("shuriken", "ruby", "hail"):
+                    self.sounds.play("hit_glass" if k == "hail" else "hit_metal", volume=0.65, cooldown=0.05)
+                    col = (255, 86, 128) if k == "ruby" else ((156, 234, 255) if k == "hail" else (218, 228, 242))
+                    self.apply_radial_impulse(px, py, radius=88.0, force=720.0, damage=135.0, chain_tnt=True)
+                    self.particles.spawn_ring(px, py, 75.0, col, duration=0.22, width=5, fill_alpha=60)
+
+        if self._pending_damage:
+            damages = self._pending_damage[:]
+            self._pending_damage.clear()
+            for entity, dmg in damages:
+                if not entity.alive:
+                    continue
+                if isinstance(entity, Block):
+                    destroyed = entity.take_damage(dmg)
+                    if destroyed:
+                        self._destroy_block(entity)
+                    elif dmg > 24.0:
+                        self.sounds.play_material_hit(entity.material, min(1.0, dmg / 90.0))
+                        if dmg > 38.0:
+                            px, py = float(entity.body.position.x), float(entity.body.position.y)
+                            self.particles.spawn_impact_dust(px, py, intensity=min(2.0, dmg / 65.0))
+                elif isinstance(entity, Pig):
+                    destroyed = entity.take_damage(dmg)
+                    if destroyed:
+                        self._destroy_pig(entity)
+                    elif dmg > 14.0:
+                        self.sounds.play("pig_hurt", volume=0.75, cooldown=0.14)
+
+    def _acid_splash(self, cx: float, cy: float) -> None:
+        radius = 112.0
+        r_sq = radius * radius
+        affectable_pigs = self.get_affectable_pigs((cx, cy))
+        self.particles.spawn_ring(cx, cy, radius, (148, 252, 52), duration=0.30, width=7, fill_alpha=70)
+        self.particles.spawn_feathers(cx, cy, (142, 242, 48), count=8)
+        for block in list(self.blocks):
+            if not block.alive:
+                continue
+            dx = float(block.body.position.x) - cx
+            dy = float(block.body.position.y) - cy
+            if dx * dx + dy * dy <= r_sq:
+                block.apply_acid(2.6)
+                if block.take_damage(86.0):
+                    self._destroy_block(block)
+        for pig in list(self.pigs):
+            if not pig.alive:
+                continue
+            dx = float(pig.body.position.x) - cx
+            dy = float(pig.body.position.y) - cy
+            if dx * dx + dy * dy <= r_sq:
+                if id(pig) not in affectable_pigs:
+                    self.can_affect_pig(pig, (cx, cy), show_shield=True)
+                    continue
+                pig.apply_acid(2.4)
+                if pig.take_damage(82.0):
+                    self._destroy_pig(pig)
+
+    def _destroy_block(self, block: Block) -> None:
+        if not block.alive:
+            return
+        px, py = float(block.body.position.x), float(block.body.position.y)
+        vx, vy = float(block.body.velocity.x), float(block.body.velocity.y)
+        ang = float(block.body.angle)
+        bw, bh = block.width, block.height
+        mat = block.material
+        score_val = block.score_value
+        block.remove_from_space()
+
+        self.score += score_val
+        self.sounds.play_material_break(mat)
+        self.particles.spawn_block_destroy(px, py, bw, bh, ang, mat, vx=vx, vy=vy)
+        self.particles.spawn_text(px, py - 12, f"+{score_val}", (255, 240, 178), size=18, duration=0.85)
+
+        if mat == "tnt" and not block.detonated:
+            block.detonated = True
+            cfg = MATERIALS["tnt"]
+            self.trigger_explosion(
+                px,
+                py,
+                radius=float(cfg["explosion_radius"]),
+                force=float(cfg["explosion_force"]),
+                damage=float(cfg["explosion_damage"]),
+                shake=20.0,
+                label="TNT BOOM!",
+            )
+
+    def _destroy_pig(self, pig: Pig) -> None:
+        if not pig.alive:
+            return
+        px, py = float(pig.body.position.x), float(pig.body.position.y)
+        vx, vy = float(pig.body.velocity.x), float(pig.body.velocity.y)
+        ang = float(pig.body.angle)
+        score_val = pig.score_value
+        rad = pig.radius
+        tier = pig.tier
+        b_did = getattr(pig, "boss_design_id", 0)
+        is_boss = getattr(pig, "is_boss", False)
+        is_miniboss = getattr(pig, "is_miniboss", False)
+        b_name = getattr(pig, "display_name", "")
+        pig.remove_from_space()
+
+        self.score += score_val
+        self.sounds.play("pig_hurt", volume=0.95 if (is_boss or is_miniboss) else 0.72, cooldown=0.06)
+        self.dying_pigs.append(DyingPigEffect(px, py, rad, tier, score_val, angle=ang, vx=vx, vy=vy, boss_design_id=b_did))
+        if is_boss:
+            self.sounds.play("explosion", volume=0.98, cooldown=0.0)
+            self.particles.add_shake(28.0)
+            self.particles.spawn_ring(px, py, 340.0, GOLD, duration=0.58, width=12, fill_alpha=95)
+            self.particles.spawn_ring(px, py, 220.0, (255, 86, 62), duration=0.45, width=9, fill_alpha=105)
+            self.particles.spawn_text(px, py - rad - 36, f"BOSS DEFEATED! {b_name.upper()}", GOLD, size=32, duration=1.85)
+            self._unlock_boss_chests(colossal_only=True)
+        elif is_miniboss:
+            self.particles.add_shake(16.0)
+            self.particles.spawn_ring(px, py, 195.0, (255, 168, 52), duration=0.44, width=8, fill_alpha=85)
+            self.particles.spawn_text(px, py - rad - 28, f"MINI-BOSS DEFEATED!", (255, 214, 88), size=26, duration=1.5)
+            self._unlock_boss_chests(colossal_only=False)
+
+    def _unlock_boss_chests(self, colossal_only: bool | None = None) -> tuple[int, int]:
+        """Unlock & burst open guarded Boss Treasure Chests, crediting Gold & Emeralds immediately!"""
+        tot_g, tot_e = 0, 0
+        for ch in self.chests:
+            if ch.opened:
+                continue
+            if colossal_only is True and not ch.is_colossal:
+                continue
+            if colossal_only is False and ch.is_colossal:
+                continue
+            g, e = ch.unlock_and_open(self)
+            tot_g += g
+            tot_e += e
+        if tot_g > 0 or tot_e > 0:
+            self.gold += tot_g
+            self.emeralds += tot_e
+            self.level_gold_earned += tot_g
+            self.level_emeralds_earned += tot_e
+            self.level_chest_opened = True
+            self._save_records()
+        return (tot_g, tot_e)
+
+    def apply_radial_impulse(
+        self,
+        cx: float,
+        cy: float,
+        radius: float,
+        force: float,
+        damage: float,
+        chain_tnt: bool = False,
+    ) -> None:
+        if "fury_elixir" in self.active_potions:
+            damage = damage * 1.65
+            force = force * 1.25
+        r_sq = radius * radius
+        # Snapshot shielded pigs BEFORE walls are broken so intact walls absorb this blast!
+        affectable_pigs = self.get_affectable_pigs((cx, cy))
+        for block in list(self.blocks):
+            if not block.alive:
+                continue
+            dx = float(block.body.position.x) - cx
+            dy = float(block.body.position.y) - cy
+            d_sq = dx * dx + dy * dy
+            if d_sq > r_sq:
+                continue
+            dist = max(12.0, math.sqrt(d_sq))
+            factor = max(0.18, 1.0 - dist / radius)
+            nx, ny = dx / dist, dy / dist
+            block.body.apply_impulse_at_world_point((nx * force * factor, (ny - 0.30) * force * factor), block.body.position)
+
+            if chain_tnt and block.material == "tnt" and not block.detonated:
+                if not any(b is block for _, b in self._delayed_tnt):
+                    self._delayed_tnt.append((0.08, block))
+            else:
+                if block.take_damage(damage * factor):
+                    self._destroy_block(block)
+
+        for pig in list(self.pigs):
+            if not pig.alive:
+                continue
+            dx = float(pig.body.position.x) - cx
+            dy = float(pig.body.position.y) - cy
+            d_sq = dx * dx + dy * dy
+            if d_sq > r_sq:
+                continue
+            if id(pig) not in affectable_pigs:
+                # Wall absorbed this blast — trigger subtle wall-shield shimmer on the pig
+                if self.anim_time - getattr(pig, "_last_shield_fx", -9.0) >= 0.28:
+                    pig._last_shield_fx = self.anim_time  # type: ignore[attr-defined]
+                    self.particles.spawn_ring(
+                        float(pig.body.position.x),
+                        float(pig.body.position.y),
+                        pig.radius * 1.5,
+                        (148, 224, 255),
+                        duration=0.22,
+                        width=3,
+                        fill_alpha=36,
+                    )
+                continue
+            dist = max(10.0, math.sqrt(d_sq))
+            factor = max(0.22, 1.0 - dist / radius)
+            nx, ny = dx / dist, dy / dist
+            pig.body.apply_impulse_at_world_point((nx * force * 0.72 * factor, (ny - 0.35) * force * 0.72 * factor), pig.body.position)
+            if pig.take_damage(damage * 1.15 * factor):
+                self._destroy_pig(pig)
+
+    def trigger_explosion(
+        self,
+        cx: float,
+        cy: float,
+        radius: float = 200.0,
+        force: float = 1850.0,
+        damage: float = 240.0,
+        shake: float = 18.0,
+        label: str = "BOOM!",
+    ) -> None:
+        self.sounds.play("explosion", volume=0.95, cooldown=0.06)
+        self.particles.spawn_explosion(cx, cy, radius=radius, shake=shake)
+        if label:
+            self.particles.spawn_text(cx, cy - 36, label, (255, 198, 62), size=28, duration=1.0)
+        self.apply_radial_impulse(cx, cy, radius=radius, force=force, damage=damage, chain_tnt=True)
+
+    # ------------------------------------------------------------------
+    # Shop Economy, Buff/Debuff Potions & 0.5% Emerald Spin The Wheel
+    # ------------------------------------------------------------------
+
+    def _set_shop_flash(self, msg: str, dur: float = 2.6) -> None:
+        self.shop_flash_msg = msg
+        self.shop_flash_timer = dur
+
+    def open_shop(self, tab: str = "slingshots") -> None:
+        self.slingshot.cancel_drag()
+        self.panning_sky = False
+        if self.state != "shop":
+            self.state_before_shop = self.state
+        self.shop_tab = tab
+        self.shop_selected_skin = self.equipped_slingshot
+        self.state = "shop"
+        self._sync_lobby_music()
+
+    def buy_slingshot_skin(self, skin_key: str) -> bool:
+        sk = SLINGSHOT_SKIN_BY_KEY.get(skin_key)
+        if sk is None:
+            return False
+        if skin_key in self.owned_slingshots:
+            self.equipped_slingshot = skin_key
+            self.slingshot.set_skin(skin_key)
+            self._save_records()
+            self._set_shop_flash(f"Equipped Slingshot: {sk['name']}!")
+            return True
+        price = int(sk["price"])
+        if self.gold < price:
+            self._set_shop_flash(f"Need {price - self.gold:,} more Gold for {sk['name']}!")
+            return False
+        self.gold -= price
+        self.owned_slingshots.append(skin_key)
+        self.equipped_slingshot = skin_key
+        self.slingshot.set_skin(skin_key)
+        self.sounds.play("shop_buy", volume=0.92, cooldown=0.0)
+        self._save_records()
+        self._set_shop_flash(f"Purchased & Equipped: {sk['name']}! (-{price:,} Gold)")
+        return True
+
+    def buy_potion(self, potion_key: str, qty: int = 1) -> bool:
+        pot = POTION_BY_KEY.get(potion_key)
+        if pot is None:
+            return False
+        q = max(1, int(qty))
+        cost = int(pot["price"] * q * (0.90 if q >= 5 else 1.0))
+        if self.gold < cost:
+            self._set_shop_flash(f"Need {cost - self.gold:,} more Gold for {pot['name']} x{q}!")
+            return False
+        self.gold -= cost
+        self.potions[potion_key] = self.potions.get(potion_key, 0) + q
+        self.sounds.play("shop_buy", volume=0.90, cooldown=0.0)
+        self._save_records()
+        self._set_shop_flash(f"Bought {pot['name']} x{q}! (Now own {self.potions[potion_key]})")
+        return True
+
+    def use_potion(self, potion_key: str) -> bool:
+        """Activate a Buff or Enemy Debuff Potion live in battle!"""
+        if self.state != "playing":
+            return False
+        pot = POTION_BY_KEY.get(potion_key)
+        if pot is None:
+            return False
+        if self.potions.get(potion_key, 0) <= 0:
+            self.particles.spawn_text(self.cam_x + SCREEN_WIDTH * 0.5, 290.0, f"NO {pot['name'].upper()}! BUY IN SHOP!", (255, 134, 134), size=22, duration=1.1)
+            return False
+        # Prevent double-wasting already-active level buffs
+        if potion_key in ("fury_elixir", "titan_tonic") and potion_key in self.active_potions:
+            self.particles.spawn_text(self.cam_x + SCREEN_WIDTH * 0.5, 290.0, f"{pot['name'].upper()} ALREADY ACTIVE!", GOLD, size=22, duration=1.0)
+            return False
+
+        self.potions[potion_key] -= 1
+        self.active_potions.add(potion_key)
+        self._save_records()
+
+        sx, sy = float(self.slingshot.anchor[0]), float(self.slingshot.anchor[1])
+        live_pigs = [p for p in self.pigs if p.alive]
+        live_blocks = [b for b in self.blocks if b.alive]
+        xs = [float(p.body.position.x) for p in live_pigs] + [float(b.body.position.x) for b in live_blocks]
+        castle_cx = (min(xs) + max(xs)) * 0.5 if xs else 1560.0
+
+        if potion_key == "fury_elixir":
+            self.sounds.play("potion_buff", volume=0.96, cooldown=0.0)
+            self.particles.spawn_ring(sx, sy, 185.0, (255, 92, 52), duration=0.45, width=8, fill_alpha=80)
+            self.particles.spawn_text(sx + 60.0, sy - 64.0, "FURY ELIXIR! +65% BIRD DAMAGE!", (255, 206, 72), size=26, duration=1.5)
+        elif potion_key == "titan_tonic":
+            self.slingshot.launch_power_mult = 1.32
+            self.sounds.play("potion_buff", volume=0.96, cooldown=0.0)
+            self.particles.spawn_ring(sx, sy, 195.0, GOLD, duration=0.45, width=8, fill_alpha=82)
+            self.particles.spawn_text(sx + 60.0, sy - 64.0, "TITAN TONIC! +32% SLING POWER!", GOLD, size=26, duration=1.5)
+        elif potion_key == "squad_draught":
+            self.sounds.play("potion_buff", volume=0.96, cooldown=0.0)
+            bonus_pool = ["solaris", "zeus", "hades", "athena", "seraph", "obsidian", "gojo", "sukuna"]
+            chosen = random.sample(bonus_pool, k=2)
+            self.slingshot.add_bonus_birds(chosen)
+            self.sounds.preload_birds(chosen)
+            self.particles.spawn_ring(sx - 40.0, float(GROUND_Y) - 36.0, 170.0, (82, 224, 255), duration=0.44, width=7, fill_alpha=75)
+            self.particles.spawn_text(sx + 40.0, sy - 64.0, "REINFORCE ELIXIR! +2 EXTRA BIRDS!", (118, 242, 255), size=26, duration=1.5)
+        elif potion_key == "armor_shatter":
+            self.sounds.play("potion_debuff", volume=0.98, cooldown=0.0)
+            self.particles.add_shake(14.0)
+            self.particles.spawn_ring(castle_cx, float(GROUND_Y) - 180.0, 420.0, (255, 134, 38), duration=0.52, width=10, fill_alpha=68)
+            self.particles.spawn_text(castle_cx, 255.0, "ARMOR SHATTER BREW! -40% WALL ARMOR!", (255, 168, 56), size=28, duration=1.6)
+            for blk in list(self.blocks):
+                if blk.alive and blk.material != "tnt":
+                    blk.armor_shattered = True
+                    blk.hp = max(1.0, blk.hp - blk.max_hp * 0.40)
+                    blk.hit_flash = 0.25
+        elif potion_key == "venom_curse":
+            self.sounds.play("potion_debuff", volume=0.98, cooldown=0.0)
+            self.particles.add_shake(14.0)
+            self.particles.spawn_ring(castle_cx, float(GROUND_Y) - 170.0, 420.0, (148, 252, 56), duration=0.52, width=10, fill_alpha=70)
+            self.particles.spawn_text(castle_cx, 255.0, "VENOM CURSE! ENEMIES TAKE +45% DMG!", (158, 255, 86), size=28, duration=1.6)
+            for pig in list(self.pigs):
+                if not pig.alive:
+                    continue
+                pig.venom_cursed = True
+                pig.apply_acid(2.2)
+                frac = 0.12 if (pig.is_boss or pig.is_miniboss) else 0.25
+                if pig.take_damage(pig.max_hp * frac, raw_percent=True):
+                    self._destroy_pig(pig)
+        elif potion_key == "cryo_hex":
+            self.sounds.play("potion_debuff", volume=0.98, cooldown=0.0)
+            self.particles.add_shake(12.0)
+            self.particles.spawn_ring(castle_cx, float(GROUND_Y) - 170.0, 420.0, (96, 236, 255), duration=0.52, width=10, fill_alpha=72)
+            self.particles.spawn_text(castle_cx, 255.0, "CRYO-FRAGILE HEX! FROZEN & BRITTLE!", (138, 246, 255), size=28, duration=1.6)
+            for blk in list(self.blocks):
+                if blk.alive and blk.material != "tnt":
+                    blk.cryo_brittle = True
+                    blk.hit_flash = 0.22
+            for pig in list(self.pigs):
+                if pig.alive:
+                    pig.apply_frost(4.5)
+        return True
+
+    def start_emerald_wheel_spin(self, count: int = 1, instant: bool = False) -> bool:
+        """Spend Emeralds to spin the 0.5% Limited Edition Character Wheel (1x=5 Emeralds, 10x=45 Emeralds)."""
+        if self.wheel_spinning:
+            return False
+        cost = WHEEL_SPIN10_COST_EMERALDS if count >= 10 else WHEEL_SPIN_COST_EMERALDS
+        spins = 10 if count >= 10 else 1
+        if self.emeralds < cost:
+            self._set_shop_flash(f"Need {cost - self.emeralds} more Emeralds! Defeat Boss Chests to earn Emeralds!")
+            return False
+
+        self.emeralds -= cost
+        self.wheel_spins += spins
+        rolls = [roll_emerald_wheel() for _ in range(spins)]
+        self.wheel_pending_rolls = rolls
+
+        # Visually land on jackpot if ANY roll hit 0.5%, else land on the best/last roll!
+        display_idx = 0 if (0 in rolls) else rolls[-1]
+        seg_ang = math.tau / len(WHEEL_SEGMENTS)
+        # Segment i sits at angle (wheel_angle + i * seg_ang - pi/2); align center to pointer (-pi/2) -> wheel_angle = -i * seg_ang!
+        desired_mod = (-display_idx * seg_ang) % math.tau
+        cur_mod = self.wheel_angle % math.tau
+        delta = (desired_mod - cur_mod) % math.tau
+        extra_turns = math.tau * (6 if spins == 1 else 8)
+        self.wheel_start_angle = self.wheel_angle
+        self.wheel_target_angle = self.wheel_angle + extra_turns + delta
+        self.wheel_spin_timer = 0.0
+        self.wheel_spin_dur = 2.60 if spins == 1 else 2.95
+        self.wheel_spinning = True
+        self._wheel_last_peg = int(self.wheel_angle / (seg_ang * 0.5))
+        self.wheel_last_jackpot = False
+        self.wheel_last_msg = f"Spinning Emerald Wheel ({spins}x)..."
+
+        if instant:
+            self.wheel_angle = self.wheel_target_angle % math.tau
+            self._finalize_wheel_spin()
+        return True
+
+    def _finalize_wheel_spin(self) -> None:
+        self.wheel_spinning = False
+        rolls = list(self.wheel_pending_rolls)
+        self.wheel_pending_rolls.clear()
+        if not rolls:
+            return
+
+        total_gold = 0
+        total_emeralds = 0
+        potions_won: list[str] = []
+        limited_won: list[str] = []
+        buff_keys = [k for k in POTION_ORDER if POTION_BY_KEY[k]["kind"] == "BUFF"]
+        debuff_keys = [k for k in POTION_ORDER if POTION_BY_KEY[k]["kind"] == "DEBUFF"]
+
+        for seg_idx in rolls:
+            seg = WHEEL_SEGMENTS[seg_idx]
+            rtype = seg["reward_type"]
+            if rtype in ("collab_char", "limited_char"):
+                locked = [k for k in LIMITED_CHARACTER_KEYS if k not in self.unlocked_limited]
+                if locked:
+                    win_k = random.choice(locked)
+                    self.unlocked_limited.append(win_k)
+                    if self.campaign_champion is None:
+                        self.campaign_champion = win_k
+                    limited_won.append(win_k)
+                else:
+                    # All 6 Collab Birds already owned -> Collab Duplicate Mega Jackpot!
+                    dupe_k = random.choice(LIMITED_CHARACTER_KEYS)
+                    total_gold += 15000
+                    total_emeralds += 25
+                    limited_won.append(f"DUPE:{dupe_k}")
+            elif rtype == "gold":
+                total_gold += int(seg["amount"])
+            elif rtype == "emerald":
+                total_emeralds += int(seg["amount"])
+            elif rtype == "buff_potion":
+                pk = random.choice(buff_keys)
+                self.potions[pk] = self.potions.get(pk, 0) + 1
+                potions_won.append(POTION_BY_KEY[pk]["name"])
+            elif rtype == "debuff_potion":
+                pk = random.choice(debuff_keys)
+                self.potions[pk] = self.potions.get(pk, 0) + 1
+                potions_won.append(POTION_BY_KEY[pk]["name"])
+
+        self.gold += total_gold
+        self.emeralds += total_emeralds
+        self._save_records()
+
+        if limited_won:
+            self.wheel_last_jackpot = True
+            self.sounds.play("wheel_jackpot", volume=1.0, cooldown=0.0)
+            info_map = {d["key"]: d["name"] for d in LIMITED_CHARACTER_INFO}
+            names: list[str] = []
+            for k in limited_won:
+                if k.startswith("DUPE:"):
+                    cname = info_map.get(k.split(":", 1)[1], "Collab Legend")
+                    names.append(f"{cname} Owned Bonus (+15,000 G & +25 Gems)")
+                else:
+                    names.append(f"UNLOCKED {info_map.get(k, k)}")
+            self.wheel_last_msg = f"0.5% COLLAB JACKPOT! {', '.join(names)}!"
+            self._set_shop_flash(self.wheel_last_msg, dur=4.5)
+        else:
+            self.wheel_last_jackpot = False
+            self.sounds.play("wheel_win", volume=0.90, cooldown=0.0)
+            parts: list[str] = []
+            if total_gold:
+                parts.append(f"+{total_gold:,} Gold")
+            if total_emeralds:
+                parts.append(f"+{total_emeralds} Emeralds")
+            if potions_won:
+                parts.append(f"+{len(potions_won)} Potion" + ("s" if len(potions_won) > 1 else f" ({potions_won[0]})"))
+            prefix = f"{len(rolls)}x Spin Result: " if len(rolls) > 1 else "Won: "
+            self.wheel_last_msg = prefix + " • ".join(parts)
+
+    # ------------------------------------------------------------------
+    # Input & UI Actions
+    # ------------------------------------------------------------------
+
+    def _trigger_ui_action(self, action: str) -> None:
+        if action == "toggle_mute":
+            muted = self.sounds.toggle_mute()
+            if not muted:
+                self.sounds.play("ui_click", volume=0.80, cooldown=0.0)
+            return
+        if action == "toggle_fullscreen":
+            self.toggle_fullscreen()
+            self.sounds.play("ui_click", volume=0.80, cooldown=0.0)
+            return
+        if action == "reset_save":
+            if self._reset_confirm_timer > 0.0:
+                self.reset_local_save()
+                self.sounds.play("ui_click", volume=0.90, cooldown=0.0)
+                self._load_level(0, start_playing=False)
+            else:
+                self._reset_confirm_timer = 3.8
+                self.sounds.play("ui_click", volume=0.80, cooldown=0.0)
+            return
+        if not action.startswith("sel_add:"):
+            self.sounds.play("ui_click", volume=0.75, cooldown=0.04)
+        if action == "campaign_map":
+            self.slingshot.cancel_drag()
+            self.panning_sky = False
+            self.campaign_page = self.current_level_idx // 10
+            self.state = "campaign"
+        elif action == "camp_prev":
+            total_cp = max(1, (len(self.levels) + 9) // 10)
+            self.campaign_page = (self.campaign_page - 1) % total_cp
+        elif action == "camp_next":
+            total_cp = max(1, (len(self.levels) + 9) // 10)
+            self.campaign_page = (self.campaign_page + 1) % total_cp
+        elif action == "camp_m50":
+            self.campaign_page = max(0, self.campaign_page - 5)
+        elif action == "camp_p50":
+            total_cp = max(1, (len(self.levels) + 9) // 10)
+            self.campaign_page = min(total_cp - 1, self.campaign_page + 5)
+        elif action.startswith("camp_page:"):
+            total_cp = max(1, (len(self.levels) + 9) // 10)
+            self.campaign_page = max(0, min(total_cp - 1, int(action.split(":", 1)[1])))
+        elif action == "open_endless_select":
+            self.open_endless_selector(for_next_wave=False)
+        elif action == "edit_next_wave_squad":
+            self.open_endless_selector(for_next_wave=True)
+        elif action == "edit_campaign_squad":
+            self.open_campaign_selector(self.current_level_idx)
+        elif action == "pause_switch":
+            if self.mode == "endless":
+                self.open_endless_selector(for_next_wave=False)
+            else:
+                self.open_campaign_selector(self.current_level_idx)
+        elif action == "sel_back":
+            if self.selector_mode == "campaign":
+                self.state = self.state_before_selector if self.state_before_selector in ("campaign", "victory", "paused") else "campaign"
+            else:
+                self.state = "victory" if self.endless_select_for_next_wave else "title"
+        elif action == "sel_wave_prev":
+            if self.selector_mode == "endless":
+                if self.endless_wave <= 5:
+                    self.endless_wave = 1
+                else:
+                    self.endless_wave = max(1, ((self.endless_wave - 1) // 5) * 5)
+                _, _, _, _, max_pts, _ = self._get_selector_context()
+                self.endless_selected_squad = sanitize_squad_for_budget(self.endless_selected_squad, max_pts, self._get_available_birds())
+        elif action == "sel_wave_next":
+            if self.selector_mode == "endless":
+                if self.endless_wave < 5:
+                    self.endless_wave = 5
+                else:
+                    self.endless_wave = ((self.endless_wave // 5) + 1) * 5
+                _, _, _, _, max_pts, _ = self._get_selector_context()
+                self.endless_selected_squad = sanitize_squad_for_budget(self.endless_selected_squad, max_pts, self._get_available_birds())
+        elif action == "sel_wave_jump25":
+            if self.selector_mode == "endless":
+                self.endless_wave = max(5, ((self.endless_wave // 25) + 1) * 25)
+                _, _, _, _, max_pts, _ = self._get_selector_context()
+                self.endless_selected_squad = sanitize_squad_for_budget(self.endless_selected_squad, max_pts, self._get_available_birds())
+        elif action.startswith("sel_cat:"):
+            cat = action.split(":", 1)[1]
+            if cat in BIRD_TIER_CATEGORIES:
+                self.selector_category = cat
+                self.endless_select_page = 0
+                self.selector_flash_msg = ""
+        elif action == "sel_prev":
+            filt = filter_birds_by_tier(BIRD_ORDER, self.selector_category)
+            num_pages = max(1, (len(filt) + 9) // 10)
+            self.endless_select_page = (self.endless_select_page - 1) % num_pages
+        elif action == "sel_next":
+            filt = filter_birds_by_tier(BIRD_ORDER, self.selector_category)
+            num_pages = max(1, (len(filt) + 9) // 10)
+            self.endless_select_page = (self.endless_select_page + 1) % num_pages
+        elif action.startswith("sel_page:"):
+            filt = filter_birds_by_tier(BIRD_ORDER, self.selector_category)
+            num_pages = max(1, (len(filt) + 9) // 10)
+            self.endless_select_page = int(action.split(":", 1)[1]) % num_pages
+        elif action.startswith("sel_add:"):
+            bkey = action.split(":", 1)[1]
+            sel_mode, _, _, _, max_pts, squad_ref = self._get_selector_context()
+            allowed = (bkey not in LIMITED_CHARACTER_KEYS) or (bkey in self.unlocked_limited)
+            if not (allowed and bkey in BIRD_ORDER):
+                self.sounds.play("ui_click", volume=0.55, cooldown=0.04)
+            elif bkey in squad_ref:
+                # NO DUPLICATES! Clicking an already-equipped bird cleanly removes (toggles) it!
+                squad_ref.remove(bkey)
+                self._set_selector_flash(f"Removed {bkey.title()} (No duplicate birds allowed — click again to re-equip!)", 1.6)
+                self.sounds.play("ui_click", volume=0.62, cooldown=0.04)
+                self._save_records()
+            else:
+                cost = get_bird_points(bkey)
+                used_pts = get_squad_points(squad_ref)
+                if len(squad_ref) >= 16:
+                    self._set_selector_flash("Max 16 unique birds in launch queue!", 1.8)
+                    self.sounds.play("ui_click", volume=0.50, cooldown=0.04)
+                elif used_pts + cost <= max_pts:
+                    squad_ref.append(bkey)
+                    self.selector_flash_msg = ""
+                    self.sounds.play_bird_voice(bkey, volume=0.78, cooldown=0.05)
+                    self._save_records()
+                else:
+                    rem = max(0, max_pts - used_pts)
+                    self._set_selector_flash(
+                        f"NOT ENOUGH POINTS! {get_bird_tier(bkey)} costs {cost} pts (only {rem} pts left of {max_pts})!",
+                        2.2,
+                    )
+                    self.sounds.play("ui_click", volume=0.50, cooldown=0.04)
+        elif action.startswith("sel_remove:"):
+            idx = int(action.split(":", 1)[1])
+            _, _, _, _, _, squad_ref = self._get_selector_context()
+            if 0 <= idx < len(squad_ref):
+                squad_ref.pop(idx)
+                self._save_records()
+        elif action == "sel_clear":
+            _, _, _, _, _, squad_ref = self._get_selector_context()
+            squad_ref.clear()
+            self._save_records()
+        elif action == "sel_random":
+            sel_mode, _, _, _, max_pts, squad_ref = self._get_selector_context()
+            new_sq = build_random_squad_for_budget(max_pts, self._get_available_birds())
+            squad_ref[:] = new_sq
+            self.selector_flash_msg = ""
+            self._save_records()
+        elif action == "sel_launch":
+            sel_mode, _, _, _, max_pts, squad_ref = self._get_selector_context()
+            avail = self._get_available_birds()
+            clean_sq = sanitize_squad_for_budget(squad_ref, max_pts, avail)
+            if not clean_sq:
+                clean_sq = build_random_squad_for_budget(max_pts, avail)
+            squad_ref[:] = clean_sq
+            self._save_records()
+            if sel_mode == "campaign":
+                self._load_level(self.campaign_select_level_idx, start_playing=True, custom_birds=clean_sq)
+            else:
+                if self.endless_select_for_next_wave:
+                    self.endless_select_for_next_wave = False
+                    self._load_next_endless_wave()
+                else:
+                    self.start_endless_run(custom_birds=clean_sq)
+        elif action == "open_shop":
+            self.open_shop("slingshots")
+        elif action == "open_shop_wheel":
+            self.open_shop("wheel")
+        elif action == "shop_close":
+            if self.wheel_spinning:
+                self.wheel_angle = self.wheel_target_angle % math.tau
+                self._finalize_wheel_spin()
+            self.state = self.state_before_shop
+        elif action.startswith("shop_tab:"):
+            self.shop_tab = action.split(":", 1)[1]
+        elif action == "shop_skin_prev":
+            num_p = max(1, (len(SLINGSHOT_SKINS) + 9) // 10)
+            self.shop_skin_page = (self.shop_skin_page - 1) % num_p
+        elif action == "shop_skin_next":
+            num_p = max(1, (len(SLINGSHOT_SKINS) + 9) // 10)
+            self.shop_skin_page = (self.shop_skin_page + 1) % num_p
+        elif action.startswith("shop_skin_page:"):
+            num_p = max(1, (len(SLINGSHOT_SKINS) + 9) // 10)
+            self.shop_skin_page = int(action.split(":", 1)[1]) % num_p
+        elif action.startswith("shop_select_skin:"):
+            skey = action.split(":", 1)[1]
+            self.shop_selected_skin = skey
+            if skey in self.owned_slingshots:
+                self.equipped_slingshot = skey
+                self.slingshot.set_skin(skey)
+                self._save_records()
+        elif action.startswith("shop_equip_skin:"):
+            skey = action.split(":", 1)[1]
+            if skey in self.owned_slingshots:
+                self.equipped_slingshot = skey
+                self.slingshot.set_skin(skey)
+                self._save_records()
+                self._set_shop_flash(f"Equipped {SLINGSHOT_SKIN_BY_KEY[skey]['name']}!")
+        elif action.startswith("shop_buy_skin:"):
+            self.buy_slingshot_skin(action.split(":", 1)[1])
+        elif action.startswith("shop_buy_potion:"):
+            parts = action.split(":")
+            if len(parts) == 3:
+                self.buy_potion(parts[1], int(parts[2]))
+        elif action == "shop_spin_1":
+            self.start_emerald_wheel_spin(1)
+        elif action == "shop_spin_10":
+            self.start_emerald_wheel_spin(10)
+        elif action.startswith("lobby_spotlight:"):
+            ck = action.split(":", 1)[1]
+            if ck in LIMITED_CHARACTER_KEYS:
+                self.lobby_spotlight_key = ck
+                self.sounds.play_bird_voice(ck, volume=0.85, cooldown=0.05)
+        elif action.startswith("shop_toggle_champ:"):
+            ck = action.split(":", 1)[1]
+            if ck in self.unlocked_limited:
+                self.campaign_champion = None if self.campaign_champion == ck else ck
+                self._save_records()
+                if self.campaign_champion:
+                    self._set_shop_flash("Campaign Lead Equipped! Joins slot #1 in Campaign!")
+                else:
+                    self._set_shop_flash("Campaign Lead unequipped.")
+        elif action.startswith("use_potion:"):
+            self.use_potion(action.split(":", 1)[1])
+        elif action == "shop_noop":
+            pass
+        elif action.startswith("level:"):
+            idx = int(action.split(":", 1)[1])
+            # Campaign uses the SAME Point-Budget No-Duplicate Bird Selection screen as Endless!
+            self.open_campaign_selector(idx)
+        elif action == "guide":
+            if self.state != "guide":
+                self.state_before_guide = self.state
+                self.state = "guide"
+        elif action == "guide_prev":
+            num_pages = max(1, (len(BIRD_ORDER) + 9) // 10)
+            self.guide_page = (self.guide_page - 1) % num_pages
+        elif action == "guide_next":
+            num_pages = max(1, (len(BIRD_ORDER) + 9) // 10)
+            self.guide_page = (self.guide_page + 1) % num_pages
+        elif action == "yuno_spirit_dive":
+            if self.state == "playing" and self.turn_phase == "aiming":
+                loaded = self.slingshot.loaded_bird
+                if loaded is not None and hasattr(loaded, "activate_spirit_dive"):
+                    loaded.activate_spirit_dive(self)
+        elif action in ("asta_devil_union", "yami_devil_union"):
+            if self.state == "playing" and self.turn_phase == "aiming":
+                loaded = self.slingshot.loaded_bird
+                if loaded is not None and hasattr(loaded, "activate_devil_union"):
+                    loaded.activate_devil_union(self)
+        elif action == "noelle_open_picker":
+            if self.state == "playing" and self.turn_phase == "aiming":
+                loaded = self.slingshot.loaded_bird
+                if loaded is not None and loaded.bird_key == "noelle":
+                    self.slingshot.cancel_drag()
+                    self.panning_sky = False
+                    self.noelle_picker_open = True
+                    self.sounds.play("noelle_picker_open", volume=0.92, cooldown=0.04)
+        elif action == "noelle_picker_close":
+            self.noelle_picker_open = False
+        elif action.startswith("noelle_form:"):
+            form_key = action.split(":", 1)[1]
+            self.noelle_picker_open = False
+            if self.state == "playing" and self.turn_phase == "aiming":
+                loaded = self.slingshot.loaded_bird
+                if loaded is not None and hasattr(loaded, "transform_form"):
+                    loaded.transform_form(form_key, self)
+        elif action.startswith("guide_page:"):
+            num_pages = max(1, (len(BIRD_ORDER) + 9) // 10)
+            self.guide_page = int(action.split(":", 1)[1]) % num_pages
+        elif action == "close_guide":
+            self.state = self.state_before_guide
+        elif action == "pause":
+            if self.state == "playing":
+                self.slingshot.cancel_drag()
+                self.panning_sky = False
+                self.state = "paused"
+        elif action == "resume":
+            if self.state == "paused":
+                self.state = "playing"
+        elif action == "restart":
+            if self.mode == "endless":
+                self.start_endless_run(custom_birds=self.endless_selected_squad)
+            else:
+                self._load_level(self.current_level_idx, start_playing=True, custom_birds=self._active_campaign_custom_squad)
+        elif action == "next":
+            if self.mode == "endless":
+                self._load_next_endless_wave()
+            else:
+                next_idx = (self.current_level_idx + 1) % len(self.levels)
+                self.open_campaign_selector(next_idx)
+        elif action == "menu":
+            self._load_level(self.current_level_idx, start_playing=False)
+        elif action == "pan_left":
+            self.cam_manual_override = True
+            self.cam_target_x = 0.0
+        elif action == "pan_right":
+            self.cam_manual_override = True
+            self.cam_target_x = CAMERA_MAX_X
+        self._sync_lobby_music()
+
+    def _activate_flying_bird_ability(self) -> bool:
+        for bird in list(self.active_birds):
+            if bird.can_activate_ability():
+                return bird.activate_ability(self)
+        return False
+
+    def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.QUIT:
+            self.running = False
+            return
+
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_F11 or (event.key == pygame.K_RETURN and (event.mod & pygame.KMOD_ALT)):
+                self._trigger_ui_action("toggle_fullscreen")
+                return
+            if event.key == pygame.K_m:
+                self._trigger_ui_action("toggle_mute")
+                return
+
+            if event.key == pygame.K_ESCAPE:
+                if self.state == "shop":
+                    self._trigger_ui_action("shop_close")
+                elif self.state == "playing" and self.noelle_picker_open:
+                    self.noelle_picker_open = False
+                elif self.state == "guide":
+                    self._trigger_ui_action("close_guide")
+                elif self.state == "endless_select":
+                    self._trigger_ui_action("sel_back")
+                elif self.state == "campaign":
+                    self._trigger_ui_action("menu")
+                elif self.state == "playing":
+                    self._trigger_ui_action("pause")
+                elif self.state == "paused":
+                    self._trigger_ui_action("resume")
+                elif self.state in ("victory", "gameover"):
+                    self._trigger_ui_action("menu")
+                return
+
+            if self.state == "playing" and not self.noelle_picker_open:
+                pot_keys = {
+                    pygame.K_1: POTION_ORDER[0], pygame.K_KP1: POTION_ORDER[0],
+                    pygame.K_2: POTION_ORDER[1], pygame.K_KP2: POTION_ORDER[1],
+                    pygame.K_3: POTION_ORDER[2], pygame.K_KP3: POTION_ORDER[2],
+                    pygame.K_4: POTION_ORDER[3], pygame.K_KP4: POTION_ORDER[3],
+                    pygame.K_5: POTION_ORDER[4], pygame.K_KP5: POTION_ORDER[4],
+                    pygame.K_6: POTION_ORDER[5], pygame.K_KP6: POTION_ORDER[5],
+                }
+                if event.key in pot_keys:
+                    self.use_potion(pot_keys[event.key])
+                    return
+
+            if self.state == "playing" and self.noelle_picker_open:
+                if event.key in (pygame.K_1, pygame.K_KP1):
+                    self._trigger_ui_action("noelle_form:valkyrie")
+                elif event.key in (pygame.K_2, pygame.K_KP2):
+                    self._trigger_ui_action("noelle_form:undine")
+                elif event.key in (pygame.K_3, pygame.K_KP3):
+                    self._trigger_ui_action("noelle_form:leviathan")
+                return
+
+            if self.state == "campaign":
+                if event.key in (pygame.K_LEFT, pygame.K_a):
+                    self._trigger_ui_action("camp_prev")
+                elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                    self._trigger_ui_action("camp_next")
+                return
+
+            if self.state == "guide":
+                if event.key in (pygame.K_LEFT, pygame.K_a):
+                    self._trigger_ui_action("guide_prev")
+                elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                    self._trigger_ui_action("guide_next")
+                return
+
+            if self.state == "endless_select":
+                cat_keys = {
+                    pygame.K_1: "all", pygame.K_KP1: "all",
+                    pygame.K_2: "Legendary", pygame.K_KP2: "Legendary",
+                    pygame.K_3: "Exotic", pygame.K_KP3: "Exotic",
+                    pygame.K_4: "Epic", pygame.K_KP4: "Epic",
+                    pygame.K_5: "Rare", pygame.K_KP5: "Rare",
+                    pygame.K_6: "Common", pygame.K_KP6: "Common",
+                }
+                if event.key in cat_keys:
+                    self._trigger_ui_action(f"sel_cat:{cat_keys[event.key]}")
+                elif event.key in (pygame.K_LEFT, pygame.K_a):
+                    self._trigger_ui_action("sel_prev")
+                elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                    self._trigger_ui_action("sel_next")
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    self._trigger_ui_action("sel_launch")
+                return
+
+            if event.key == pygame.K_r and self.state in ("playing", "paused", "victory", "gameover"):
+                if self.mode == "endless" and self.state == "gameover":
+                    self._trigger_ui_action("open_endless_select")
+                else:
+                    self._trigger_ui_action("restart")
+                return
+
+            if event.key == pygame.K_n and self.state in ("playing", "victory", "gameover"):
+                self._trigger_ui_action("next")
+                return
+
+            if event.key == pygame.K_g and self.state in ("title", "campaign", "playing", "paused"):
+                self._trigger_ui_action("guide")
+                return
+
+            if event.key == pygame.K_SPACE and self.state == "playing":
+                if self.turn_phase == "flying":
+                    self._activate_flying_bird_ability()
+                elif self.turn_phase == "aiming":
+                    loaded = self.slingshot.loaded_bird
+                    if loaded is not None and hasattr(loaded, "activate_spirit_dive"):
+                        loaded.activate_spirit_dive(self)
+                    elif loaded is not None and hasattr(loaded, "activate_devil_union"):
+                        loaded.activate_devil_union(self)
+                    elif loaded is not None and loaded.bird_key == "noelle":
+                        self._trigger_ui_action("noelle_open_picker")
+                elif self.turn_phase == "settling" and self.settle_wait_timer > 0.35:
+                    self.settle_wait_timer = 99.0
+                return
+
+            if event.key in (pygame.K_RETURN, pygame.K_SPACE) and self.state == "title":
+                self._trigger_ui_action("campaign_map")
+                return
+
+        elif event.type == pygame.MOUSEWHEEL and self.state == "playing":
+            self.cam_manual_override = True
+            self.intro_pan_timer = 0.0
+            self.cam_target_x = max(0.0, min(CAMERA_MAX_X, self.cam_target_x - event.y * 120.0))
+
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            mx, my = event.pos
+            for btn in self._active_ui_buttons:
+                if btn.contains((mx, my)):
+                    self._trigger_ui_action(btn.action)
+                    return
+
+            if self.state != "playing":
+                return
+
+            if self.noelle_picker_open:
+                self.noelle_picker_open = False
+                return
+
+            self.intro_pan_timer = 0.0
+
+            if self.turn_phase == "flying":
+                if self._activate_flying_bird_ability():
+                    return
+                self.panning_sky = True
+                self.pan_last_mouse_x = mx
+                self.cam_manual_override = True
+                return
+
+            if self.turn_phase == "aiming":
+                world_pos = (mx + self.cam_x, float(my))
+                if self.slingshot.try_start_drag(world_pos):
+                    self.sounds.play_slingshot_grab()
+                    self.cam_manual_override = False
+                    self.cam_target_x = 0.0
+                    return
+
+            self.panning_sky = True
+            self.pan_last_mouse_x = mx
+            self.cam_manual_override = True
+
+        elif event.type == pygame.MOUSEMOTION:
+            mx, my = event.pos
+            if self.state == "playing":
+                if self.slingshot.dragging:
+                    if self.slingshot.update_drag((mx + self.cam_x, float(my))):
+                        self.sounds.play_slingshot_stretch(self.slingshot.get_pull_ratio())
+                elif self.panning_sky:
+                    dx = mx - self.pan_last_mouse_x
+                    self.pan_last_mouse_x = mx
+                    self.cam_target_x = max(0.0, min(CAMERA_MAX_X, self.cam_target_x - dx * 1.15))
+                    self.cam_x = self.cam_target_x
+
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            self.panning_sky = False
+            if self.state == "playing" and self.slingshot.dragging:
+                launched = self.slingshot.release_drag()
+                if launched is not None:
+                    bird, launch_pos, launch_vel = launched
+                    for p_alive in self.pigs:
+                        if p_alive.alive and hasattr(p_alive, "reset_turn_damage"):
+                            p_alive.reset_turn_damage()
+                    bird.launch(self.space, launch_pos, launch_vel)
+                    self.active_birds = [bird]
+                    self.turn_phase = "flying"
+                    self.cam_manual_override = False
+                    self.settle_wait_timer = 0.0
+                    self.sounds.play("launch", volume=0.92, cooldown=0.04)
+                    self.sounds.play_bird_voice(bird.bird_key, volume=0.95, cooldown=0.05)
+                    self.particles.spawn_feathers(launch_pos[0], launch_pos[1], bird.primary_color, count=5)
+                elif self.slingshot.last_was_short_click:
+                    loaded = self.slingshot.loaded_bird
+                    if loaded is not None and hasattr(loaded, "activate_spirit_dive"):
+                        loaded.activate_spirit_dive(self)
+                    elif loaded is not None and hasattr(loaded, "activate_devil_union"):
+                        loaded.activate_devil_union(self)
+                    elif loaded is not None and loaded.bird_key == "noelle":
+                        self._trigger_ui_action("noelle_open_picker")
+
+    # ------------------------------------------------------------------
+    # Simulation Step
+    # ------------------------------------------------------------------
+
+    def _is_world_calm(self) -> bool:
+        if (
+            self._delayed_tnt
+            or self.dying_pigs
+            or self.time_vanishes
+            or self.void_vanishes
+            or any(e.alive for e in self.eggs)
+            or any(p.alive for p in self.projectiles)
+            or any(s.alive for s in self.chrono_spheres)
+            or any(a.alive for a in self.athena_arrows)
+            or any(d.alive for d in self.gojo_domains)
+            or any(d.alive for d in self.sukuna_domains)
+            or any(d.alive for d in self.yami_dark_magics)
+            or any(d.alive for d in self.yuno_wind_magics)
+            or any(d.alive for d in self.asta_anti_magics)
+            or any(d.alive for d in self.noelle_water_magics)
+        ):
+            return False
+        for block in self.blocks:
+            if block.alive and (block.bubble_timer > 0.0 or block.anti_grav_timer > 0.0 or block.body.velocity.length > 34.0):
+                return False
+        for pig in self.pigs:
+            if pig.alive and (pig.bubble_timer > 0.0 or pig.anti_grav_timer > 0.0 or getattr(pig, "water_bubble_drop_armed", False) or pig.body.velocity.length > 26.0):
+                return False
+        return True
+
+    def _get_current_hud_bird(self) -> tuple[Bird | None, bool]:
+        if self.turn_phase == "flying":
+            for b in self.active_birds:
+                if b.alive and not b.is_clone:
+                    return (b, True)
+            for b in self.active_birds:
+                if b.alive:
+                    return (b, True)
+        return (self.slingshot.get_active_preview_bird(), False)
+
+    def update(self, dt: float) -> None:
+        self.anim_time += dt
+        self.background.update(dt)
+        if self._reset_confirm_timer > 0.0:
+            self._reset_confirm_timer = max(0.0, self._reset_confirm_timer - dt)
+        if self.selector_flash_timer > 0.0:
+            self.selector_flash_timer = max(0.0, self.selector_flash_timer - dt)
+            if self.selector_flash_timer <= 0.0:
+                self.selector_flash_msg = ""
+
+        if self.state in ("title", "campaign", "endless_select"):
+            self.cam_x = 340.0 + math.sin(self.anim_time * 0.25) * 240.0
+            return
+
+        if self.state == "shop":
+            if self.shop_flash_timer > 0.0:
+                self.shop_flash_timer = max(0.0, self.shop_flash_timer - dt)
+                if self.shop_flash_timer <= 0.0:
+                    self.shop_flash_msg = ""
+            if self.wheel_spinning:
+                self.wheel_spin_timer += dt
+                u = min(1.0, self.wheel_spin_timer / max(0.01, self.wheel_spin_dur))
+                eased = 1.0 - (1.0 - u) ** 3.4
+                self.wheel_angle = self.wheel_start_angle + (self.wheel_target_angle - self.wheel_start_angle) * eased
+                seg_half = math.tau / (len(WHEEL_SEGMENTS) * 2.0)
+                peg_now = int(self.wheel_angle / seg_half)
+                if peg_now != self._wheel_last_peg:
+                    self._wheel_last_peg = peg_now
+                    self.sounds.play("wheel_tick", volume=0.72, cooldown=0.025)
+                if u >= 1.0:
+                    self.wheel_angle = self.wheel_target_angle % math.tau
+                    self._finalize_wheel_spin()
+            return
+
+        if self.state in ("paused", "guide"):
+            return
+
+        if self.state == "victory":
+            self.victory_elapsed += dt
+            for ch in self.chests:
+                ch.update(dt)
+            self.particles.update(dt)
+            return
+
+        if self.state == "gameover":
+            self.particles.update(dt)
+            return
+
+        # --- PLAYING STATE ---
+        if self.settle_grace_timer > 0.0:
+            self.settle_grace_timer = max(0.0, self.settle_grace_timer - dt)
+
+        if not self.headless:
+            keys = pygame.key.get_pressed()
+            pan_dir = 0.0
+            if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+                pan_dir -= 1.0
+            if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+                pan_dir += 1.0
+            if pan_dir != 0.0 and not self.slingshot.dragging:
+                self.cam_manual_override = True
+                self.intro_pan_timer = 0.0
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, self.cam_target_x + pan_dir * CAMERA_PAN_SPEED * dt))
+
+        if self._delayed_tnt:
+            still_waiting: list[tuple[float, Block]] = []
+            for t_rem, tnt_blk in self._delayed_tnt:
+                t_rem -= dt
+                if t_rem <= 0.0:
+                    if tnt_blk.alive:
+                        self._destroy_block(tnt_blk)
+                else:
+                    still_waiting.append((t_rem, tnt_blk))
+            self._delayed_tnt = still_waiting
+
+        sub_dt = dt / PHYSICS_SUBSTEPS
+        for _ in range(PHYSICS_SUBSTEPS):
+            for bird in list(self.active_birds):
+                bird.update(sub_dt, self)
+            for blk in list(self.blocks):
+                if blk.alive and blk.step_physics_effects(sub_dt):
+                    self._destroy_block(blk)
+            for pig in list(self.pigs):
+                if pig.alive and pig.step_physics_effects(sub_dt):
+                    self._destroy_pig(pig)
+            # Plasma orb zaps nearby armor & exposed pigs while gliding!
+            for proj in list(self.projectiles):
+                if proj.alive and proj.kind == "plasma":
+                    proj.body.apply_force_at_world_point((0.0, -GRAVITY * proj.body.mass * 0.88), proj.body.position)
+                    px, py = float(proj.body.position.x), float(proj.body.position.y)
+                    affectable = self.get_affectable_pigs((px, py))
+                    for ent in list(self.blocks) + list(self.pigs):
+                        if ent.alive and math.hypot(float(ent.body.position.x) - px, float(ent.body.position.y) - py) <= 105.0:
+                            if hasattr(ent, "tier"):
+                                if id(ent) not in affectable:
+                                    continue
+                                if ent.take_damage(195.0 * sub_dt):
+                                    self._destroy_pig(ent)
+                            else:
+                                if ent.take_damage(240.0 * sub_dt):
+                                    self._destroy_block(ent)
+            self.space.step(sub_dt)
+            self._process_pending_physics_events()
+
+        for blk in self.blocks:
+            if blk.alive:
+                blk.update(dt)
+                if blk.body.position.x < -300 or blk.body.position.x > WORLD_WIDTH + 300 or blk.body.position.y > GROUND_Y + 250:
+                    blk.remove_from_space()
+        self.blocks = [b for b in self.blocks if b.alive]
+
+        for flag in self.flags:
+            if flag.alive:
+                if flag.update(dt, float(GROUND_Y)):
+                    self.particles.spawn_feathers(flag.x, flag.y - 8.0, flag.color, count=6)
+                    self.particles.spawn_material_burst(flag.x, flag.y - 6.0, "wood", count=5)
+        self.flags = [f for f in self.flags if f.alive]
+        for ch in self.chests:
+            ch.update(dt)
+
+        threat_pos: tuple[float, float] | None = None
+        for b in self.active_birds:
+            if b.alive and b.launched:
+                threat_pos = b.get_pos()
+                break
+        for pig in self.pigs:
+            if pig.alive:
+                pig.update(dt, threat_pos=threat_pos)
+                if getattr(pig, "is_boss", False):
+                    px, py = float(pig.body.position.x), float(pig.body.position.y)
+                    if px < 1220 or px > WORLD_WIDTH - 120 or py > GROUND_Y - pig.radius + 10:
+                        pig.body.position = (max(1240.0, min(WORLD_WIDTH - 140.0, px)), min(float(GROUND_Y) - pig.radius, py))
+                        pig.body.velocity = (0.0, 0.0)
+                elif pig.body.position.x < -200 or pig.body.position.x > WORLD_WIDTH + 200 or pig.body.position.y > GROUND_Y + 120:
+                    self._destroy_pig(pig)
+        self.pigs = [p for p in self.pigs if p.alive]
+
+        # Advance 2-stage cartoon pig death animations (swell X-eyes -> comic POP!)
+        for dp in list(self.dying_pigs):
+            if dp.update(dt):
+                self.sounds.play("pig_pop", volume=0.95, cooldown=0.04)
+                self.particles.spawn_pig_pop(dp.x, dp.y, radius=dp.radius, tier=dp.tier)
+                self.particles.spawn_text(dp.x, dp.y - 24, f"+{dp.score_value:,}", GOLD, size=26, duration=1.25)
+        self.dying_pigs = [dp for dp in self.dying_pigs if dp.alive]
+
+        # Advance Chronos ethereal Time-Disappear animations (spiral & dissolve into golden hourglass dust!)
+        for tv in list(self.time_vanishes):
+            if tv.update(dt):
+                self.particles.spawn_time_disappear(tv.x, tv.y, radius=tv.radius, is_chronos=(tv.kind == "chronos"))
+                if tv.kind == "pig" and tv.score_value > 0:
+                    self.particles.spawn_text(tv.x, tv.y - 22, f"+{tv.score_value:,}", (158, 255, 250), size=25, duration=1.2)
+        self.time_vanishes = [tv for tv in self.time_vanishes if tv.alive]
+
+        # Advance Gojo Limitless Void / Hollow Purple pig-erasure animations!
+        for vv in list(self.void_vanishes):
+            if vv.update(dt):
+                self.particles.spawn_void_vanish(vv.x, vv.y, radius=vv.radius, purple=vv.purple)
+                if vv.score_value > 0:
+                    sc_col = (232, 134, 255) if vv.purple else (138, 242, 255)
+                    self.particles.spawn_text(vv.x, vv.y - 24, f"+{vv.score_value:,}", sc_col, size=25, duration=1.2)
+        self.void_vanishes = [vv for vv in self.void_vanishes if vv.alive]
+
+        for egg in self.eggs:
+            if egg.alive and egg.body.position.y > GROUND_Y + 80:
+                egg.remove_from_space()
+        self.eggs = [e for e in self.eggs if e.alive]
+
+        for proj in self.projectiles:
+            if proj.alive:
+                proj.life += dt
+                if proj.kind in ("big_solar_meteor", "massive_solar_meteor") and random.random() < (0.85 if proj.kind == "massive_solar_meteor" else 0.55):
+                    ppx, ppy = float(proj.body.position.x), float(proj.body.position.y)
+                    self.particles.spawn_feathers(ppx, ppy - proj.radius * 0.6, random.choice([GOLD, (255, 118, 28), (255, 236, 128)]), count=2 if proj.kind == "massive_solar_meteor" else 1)
+                if proj.life > 4.2 or proj.body.position.y > GROUND_Y + 80 or proj.body.position.x > WORLD_WIDTH + 300 or proj.body.position.x < -300:
+                    proj.remove_from_space()
+        self.projectiles = [p for p in self.projectiles if p.alive]
+
+        for sph in list(self.chrono_spheres):
+            if sph.alive:
+                sph.update(dt, self, float(GROUND_Y), float(WORLD_WIDTH))
+        self.chrono_spheres = [s for s in self.chrono_spheres if s.alive]
+
+        for arr in list(self.athena_arrows):
+            if arr.alive:
+                arr.update(dt, self, float(GROUND_Y), float(WORLD_WIDTH))
+        self.athena_arrows = [a for a in self.athena_arrows if a.alive]
+
+        for dom in list(self.gojo_domains):
+            if dom.alive:
+                dom.update(dt, self)
+        self.gojo_domains = [d for d in self.gojo_domains if d.alive]
+
+        for sdom in list(self.sukuna_domains):
+            if sdom.alive:
+                sdom.update(dt, self)
+        self.sukuna_domains = [d for d in self.sukuna_domains if d.alive]
+
+        for ydm in list(self.yami_dark_magics):
+            if ydm.alive:
+                ydm.update(dt, self)
+        self.yami_dark_magics = [d for d in self.yami_dark_magics if d.alive]
+
+        for ywm in list(self.yuno_wind_magics):
+            if ywm.alive:
+                ywm.update(dt, self)
+        self.yuno_wind_magics = [d for d in self.yuno_wind_magics if d.alive]
+
+        for aam in list(self.asta_anti_magics):
+            if aam.alive:
+                aam.update(dt, self)
+        self.asta_anti_magics = [d for d in self.asta_anti_magics if d.alive]
+
+        for nwm in list(self.noelle_water_magics):
+            if nwm.alive:
+                nwm.update(dt, self)
+        self.noelle_water_magics = [d for d in self.noelle_water_magics if d.alive]
+
+        self.slingshot.update(dt)
+        self.particles.update(dt)
+
+        # Ambient sparks/embers/frost motes on elemental birds waiting in slingshot!
+        loaded = self.slingshot.loaded_bird
+        if loaded is not None:
+            self._ambient_spark_timer += dt
+            if self._ambient_spark_timer >= 0.20:
+                self._ambient_spark_timer = 0.0
+                spark_colors = {
+                    "gojo": (118, 232, 255),
+                    "sukuna": (248, 52, 72),
+                    "yami": (176, 78, 255),
+                    "yuno": (88, 252, 168),
+                    "asta": (252, 34, 58),
+                    "noelle": (78, 224, 255),
+                    "solaris": (255, 222, 72),
+                    "seraph": (168, 236, 255),
+                    "zeus": (255, 242, 98),
+                    "hades": (82, 224, 255),
+                    "athena": (255, 236, 152),
+                    "chronos": (98, 246, 232),
+                    "obsidian": (255, 118, 28),
+                    "scarlet": (255, 134, 42),
+                    "magma": (255, 96, 24),
+                    "charcoal": (255, 142, 46),
+                    "cyan": (176, 244, 255),
+                    "sapphire": (132, 224, 255),
+                    "frost": (212, 248, 255),
+                    "teal": (118, 248, 255),
+                    "topaz": (255, 244, 96),
+                    "neon": (96, 255, 224),
+                    "mint": (162, 255, 212),
+                    "aether": (255, 232, 118),
+                    "gold": (255, 218, 68),
+                    "violet": (224, 132, 255),
+                    "plum": (196, 98, 255),
+                    "lavender": (218, 172, 255),
+                    "shadow": (212, 58, 92),
+                    "lime": (168, 255, 68),
+                }
+                scol = spark_colors.get(loaded.bird_key)
+                if scol is not None:
+                    ox = random.uniform(-loaded.radius * 0.7, loaded.radius * 0.7)
+                    oy = -loaded.radius - random.uniform(2.0, 10.0)
+                    self.particles.spawn_feathers(loaded.x + ox, loaded.y + oy, scol, count=1)
+
+        if self.turn_phase == "flying":
+            if self.gojo_domains:
+                # Smoothly frame Gojo's active Domain Expansion cinematically!
+                focus_x = self.gojo_domains[0].camera_focus_x()
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif self.sukuna_domains:
+                # Smoothly frame Cursed Sukuna's active Domain Expansion cinematically!
+                focus_x = self.sukuna_domains[0].camera_focus_x()
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif self.yami_dark_magics:
+                # Smoothly frame Yami Sukihero's active Dark Magic cinematically!
+                focus_x = self.yami_dark_magics[0].camera_focus_x()
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif self.yuno_wind_magics:
+                # Smoothly frame Yuno Grinberryall's active Wind Magic / Spirit Dive cinematically!
+                focus_x = self.yuno_wind_magics[0].camera_focus_x()
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif self.asta_anti_magics:
+                # Smoothly frame Asta's active Anti-Magic / Devil Union cinematically!
+                focus_x = self.asta_anti_magics[0].camera_focus_x()
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif self.noelle_water_magics:
+                # Smoothly frame Noelle Silva's active Water Magic / Spirit Dive cinematically!
+                focus_x = self.noelle_water_magics[0].camera_focus_x()
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif not self.cam_manual_override:
+                focus_xs = [b.get_pos()[0] for b in self.active_birds if b.alive]
+                focus_xs.extend(float(e.body.position.x) for e in self.eggs if e.alive)
+                focus_xs.extend(float(p.body.position.x) for p in self.projectiles if p.alive)
+                focus_xs.extend(s.x for s in self.chrono_spheres if s.alive)
+                focus_xs.extend(a.x for a in self.athena_arrows if a.alive)
+                if focus_xs:
+                    avg_x = sum(focus_xs) / len(focus_xs)
+                    self.cam_target_x = max(0.0, min(CAMERA_MAX_X, avg_x - SCREEN_WIDTH * 0.42))
+
+            all_birds_settled = all(b.is_settled() for b in self.active_birds)
+            if (
+                all_birds_settled
+                and len(self.eggs) == 0
+                and len(self.projectiles) == 0
+                and len(self.chrono_spheres) == 0
+                and len(self.athena_arrows) == 0
+                and len(self.gojo_domains) == 0
+                and len(self.sukuna_domains) == 0
+                and len(self.yami_dark_magics) == 0
+                and len(self.yuno_wind_magics) == 0
+                and len(self.asta_anti_magics) == 0
+                and len(self.noelle_water_magics) == 0
+            ):
+                for b in self.active_birds:
+                    if not b.is_clone and b.trail_points:
+                        self.slingshot.last_trail = list(b.trail_points)
+                        break
+                self.turn_phase = "settling"
+                self.settle_wait_timer = 0.0
+
+        elif self.turn_phase == "settling":
+            self.settle_wait_timer += dt
+            calm = self._is_world_calm()
+            ready_to_poof = (calm and self.settle_wait_timer >= 0.45) or self.settle_wait_timer >= 3.0
+            if ready_to_poof:
+                # Start comical swell -> harmless explosion poof animation on all remaining active birds!
+                for b in self.active_birds:
+                    if b.alive and not b.dying:
+                        b.begin_death_poof()
+
+                # Wait for birds, dying pigs, time-vanishes, and void-vanishes to finish cleanly!
+                if not any(b.alive for b in self.active_birds) and not self.dying_pigs and not self.time_vanishes and not self.void_vanishes:
+                    self.active_birds.clear()
+                    if len(self.pigs) == 0:
+                        self._begin_victory_bonus()
+                    elif self.slingshot.load_next_bird():
+                        self.sounds.play("hop", volume=0.68, cooldown=0.05)
+                        if self.slingshot.loading_bird is not None:
+                            self.sounds.play_bird_voice(self.slingshot.loading_bird.bird_key, volume=0.45, cooldown=0.05)
+                        self.turn_phase = "aiming"
+                        self.cam_manual_override = False
+                        self.cam_target_x = 0.0
+                    else:
+                        self._finish_gameover()
+
+        elif self.turn_phase == "aiming":
+            if len(self.pigs) == 0 and len(self.dying_pigs) == 0 and len(self.time_vanishes) == 0 and len(self.void_vanishes) == 0 and self.settle_grace_timer <= 0.0:
+                self._begin_victory_bonus()
+            elif self.intro_pan_timer > 0.0:
+                self.intro_pan_timer -= dt
+                if self.intro_pan_timer <= 0.0 and not self.cam_manual_override:
+                    self.cam_target_x = 0.0
+
+        elif self.turn_phase == "victory_bonus":
+            self.cam_target_x = 0.0
+            self.bonus_timer -= dt
+            if self.bonus_timer <= 0.0:
+                bonus_bird: Bird | None = None
+                if self.slingshot.loaded_bird is not None:
+                    bonus_bird = self.slingshot.loaded_bird
+                    self.slingshot.loaded_bird = None
+                elif self.slingshot.loading_bird is not None:
+                    bonus_bird = self.slingshot.loading_bird
+                    self.slingshot.loading_bird = None
+                elif self.slingshot.queue:
+                    bonus_bird = self.slingshot.queue.pop(0)
+
+                if bonus_bird is not None:
+                    self.unused_birds_awarded += 1
+                    self.bonus_score += UNUSED_BIRD_BONUS
+                    self.score += UNUSED_BIRD_BONUS
+                    self.sounds.play("star_ping", volume=0.82, cooldown=0.06)
+                    self.particles.spawn_feathers(bonus_bird.x, bonus_bird.y, bonus_bird.primary_color, count=12)
+                    self.particles.spawn_text(bonus_bird.x, bonus_bird.y - 26, f"+{UNUSED_BIRD_BONUS:,}!", GOLD, size=26, duration=1.2)
+                    self.bonus_timer = 0.28
+                else:
+                    self._finish_victory()
+
+        smooth = min(1.0, dt * CAMERA_FOLLOW_SMOOTH)
+        self.cam_x += (self.cam_target_x - self.cam_x) * smooth
+        self.cam_x = max(0.0, min(CAMERA_MAX_X, self.cam_x))
+
+    def _begin_victory_bonus(self) -> None:
+        self.slingshot.cancel_drag()
+        self._unlock_boss_chests(colossal_only=None)
+        self.destruction_score = self.score
+        self.bonus_score = 0
+        self.unused_birds_awarded = 0
+        self.turn_phase = "victory_bonus"
+        self.cam_manual_override = False
+        self.bonus_timer = 0.30
+
+    def _finish_victory(self) -> None:
+        lvl = self.current_level
+        stars = lvl.compute_stars(self.score)
+        clr_gold, clr_em = compute_level_clear_rewards(lvl.number, stars, is_endless=(self.mode == "endless"))
+        self.gold += clr_gold
+        self.emeralds += clr_em
+        self.level_gold_earned += clr_gold
+        self.level_emeralds_earned += clr_em
+        if self.mode == "endless":
+            self.endless_total_score += self.score
+            self.endless_bonus_birds = 1 if self.unused_birds_awarded >= 2 else 0
+            self.endless_best_wave = max(self.endless_best_wave, self.endless_wave)
+            self.endless_best_score = max(self.endless_best_score, self.endless_total_score)
+        else:
+            self.best_stars[lvl.number] = max(self.best_stars.get(lvl.number, 0), stars)
+            self.best_scores[lvl.number] = max(self.best_scores.get(lvl.number, 0), self.score)
+        self._save_records()
+        self.sounds.play("victory", volume=0.92, cooldown=0.0)
+        self.victory_elapsed = 0.0
+        self.state = "victory"
+
+    def _finish_gameover(self) -> None:
+        if self.mode == "endless":
+            final_tot = self.endless_total_score + self.score
+            self.endless_best_wave = max(self.endless_best_wave, max(0, self.endless_wave - 1))
+            self.endless_best_score = max(self.endless_best_score, final_tot)
+            self._save_records()
+        self.sounds.play("gameover", volume=0.92, cooldown=0.0)
+        self.state = "gameover"
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
+
+    def _draw_banners(self, surface: pygame.Surface, cam_x: float) -> None:
+        """Render physics-anchored fluttering castle flags (tilting & falling with their roofs)."""
+        for flag in self.flags:
+            flag.draw(surface, cam_x, self.anim_time)
+
+    def render(self) -> None:
+        mouse_pos = pygame.mouse.get_pos() if not self.headless else (0, 0)
+        canvas = self.world_surface
+
+        dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
+        self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
+        for dom in self.gojo_domains:
+            dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for sdom in self.sukuna_domains:
+            sdom.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for ydm in self.yami_dark_magics:
+            ydm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for ywm in self.yuno_wind_magics:
+            ywm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for aam in self.asta_anti_magics:
+            aam.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for nwm in self.noelle_water_magics:
+            nwm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        # God-tier full-screen transformation backdrop when Yuno, Asta, or Noelle awakens on the slingshot!
+        _lb_t = self.slingshot.loaded_bird
+        _lb_transforming = _lb_t is not None and (
+            getattr(_lb_t, "noelle_transform_timer", 0.0) > 0.0
+            or getattr(_lb_t, "spirit_transform_timer", 0.0) > 0.0
+            or getattr(_lb_t, "devil_transform_timer", 0.0) > 0.0
+        )
+        if _lb_transforming and hasattr(_lb_t, "draw_transform_backdrop"):
+            _lb_t.draw_transform_backdrop(canvas, self.cam_x, self.anim_time)
+        self.slingshot.draw_back(canvas, self.cam_x)
+
+        for block in self.blocks:
+            block.draw(canvas, self.cam_x)
+        self._draw_banners(canvas, self.cam_x)
+        for ch in self.chests:
+            ch.draw(canvas, self.cam_x, self.anim_time)
+        for pig in self.pigs:
+            pig.draw(canvas, self.cam_x)
+        for dp in self.dying_pigs:
+            dp.draw(canvas, self.cam_x)
+        for tv in self.time_vanishes:
+            tv.draw(canvas, self.cam_x)
+        for vv in self.void_vanishes:
+            vv.draw(canvas, self.cam_x)
+
+        self.slingshot.draw_loaded_bird(canvas, self.cam_x)
+        for egg in self.eggs:
+            egg.draw(canvas, self.cam_x)
+        for proj in self.projectiles:
+            proj.draw(canvas, self.cam_x)
+        for sph in self.chrono_spheres:
+            sph.draw(canvas, self.cam_x, self.anim_time)
+        for arr in self.athena_arrows:
+            arr.draw(canvas, self.cam_x)
+        for bird in self.active_birds:
+            bird.draw(canvas, self.cam_x)
+
+        self.slingshot.draw_front(canvas, self.cam_x)
+        for dom in self.gojo_domains:
+            dom.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for sdom in self.sukuna_domains:
+            sdom.draw_foreground(canvas, self.cam_x, self.anim_time)
+        self.particles.draw(canvas, self.cam_x)
+        for ydm in self.yami_dark_magics:
+            ydm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for ywm in self.yuno_wind_magics:
+            ywm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for aam in self.asta_anti_magics:
+            aam.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for nwm in self.noelle_water_magics:
+            nwm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        if _lb_transforming and hasattr(_lb_t, "draw_transform_foreground"):
+            _lb_t.draw_transform_foreground(canvas, self.cam_x, self.anim_time)
+
+        sx, sy = self.particles.shake_offset
+        if sx != 0 or sy != 0:
+            self.screen.fill((20, 26, 38))
+        self.screen.blit(canvas, (sx, sy))
+
+        self._active_ui_buttons = []
+        if self.state == "title":
+            self._active_ui_buttons = self.ui.draw_title_screen(
+                self.screen,
+                self.levels,
+                self.best_stars,
+                self.endless_best_wave,
+                self.endless_best_score,
+                self.anim_time,
+                mouse_pos,
+                sfx_muted=self.sounds.muted,
+                gold=self.gold,
+                emeralds=self.emeralds,
+                equipped_slingshot=self.equipped_slingshot,
+                unlocked_collabs=self.unlocked_limited,
+                spotlight_key=self.lobby_spotlight_key,
+                is_fullscreen=self.is_fullscreen,
+                reset_confirm=(self._reset_confirm_timer > 0.0),
+            )
+        elif self.state == "shop":
+            self._active_ui_buttons = draw_shop_screen(
+                self.screen,
+                active_tab=self.shop_tab,
+                skin_page=self.shop_skin_page,
+                selected_skin_key=self.shop_selected_skin,
+                owned_slingshots=self.owned_slingshots,
+                equipped_slingshot=self.equipped_slingshot,
+                potions=self.potions,
+                unlocked_limited=self.unlocked_limited,
+                campaign_champion=self.campaign_champion,
+                gold=self.gold,
+                emeralds=self.emeralds,
+                wheel_angle=self.wheel_angle,
+                wheel_spinning=self.wheel_spinning,
+                wheel_last_msg=self.wheel_last_msg,
+                wheel_last_jackpot=self.wheel_last_jackpot,
+                wheel_spins=self.wheel_spins,
+                shop_flash_msg=self.shop_flash_msg,
+                anim_time=self.anim_time,
+                mouse_pos=mouse_pos,
+            )
+        elif self.state == "campaign":
+            self._active_ui_buttons = self.ui.draw_campaign_map(
+                self.screen, self.levels, self.best_stars, self.best_scores, mouse_pos, page=self.campaign_page, anim_time=self.anim_time
+            )
+        elif self.state == "endless_select":
+            sel_mode, target_num, _, _, max_pts, squad_ref = self._get_selector_context()
+            camp_lvl = self.levels[self.campaign_select_level_idx % len(self.levels)] if sel_mode == "campaign" else None
+            self._active_ui_buttons = self.ui.draw_endless_selector(
+                self.screen,
+                target_num,
+                max_pts,
+                squad_ref,
+                self.endless_select_page,
+                self.endless_best_wave,
+                self.endless_best_score,
+                allow_wave_pick=(sel_mode == "endless" and not self.endless_select_for_next_wave),
+                mouse_pos=mouse_pos,
+                anim_time=self.anim_time,
+                unlocked_limited=self.unlocked_limited,
+                selector_mode=sel_mode,
+                campaign_level=camp_lvl,
+                flash_msg=self.selector_flash_msg,
+                selected_category=self.selector_category,
+            )
+        elif self.state == "guide":
+            self._active_ui_buttons = self.ui.draw_bird_guide(self.screen, self.guide_page, mouse_pos, anim_time=self.anim_time)
+        else:
+            active_bird, is_airborne = self._get_current_hud_bird()
+            hud_btns = self.ui.draw_hud(
+                self.screen,
+                self.current_level,
+                self.mode,
+                self.score,
+                self.endless_total_score,
+                self.endless_best_wave,
+                len(self.pigs),
+                self.slingshot.remaining_count,
+                active_bird,
+                is_airborne,
+                self.cam_x,
+                CAMERA_MAX_X,
+                self.anim_time,
+                mouse_pos,
+                sfx_muted=self.sounds.muted,
+                pigs=self.pigs,
+                gold=self.gold,
+                emeralds=self.emeralds,
+                potions=self.potions,
+                active_potions=self.active_potions,
+                is_fullscreen=self.is_fullscreen,
+            )
+            if self.state == "playing":
+                if self.noelle_picker_open and self.turn_phase == "aiming" and self.slingshot.loaded_bird is not None and self.slingshot.loaded_bird.bird_key == "noelle":
+                    cur_nf = getattr(self.slingshot.loaded_bird, "noelle_form", "normal")
+                    self._active_ui_buttons = self.ui.draw_noelle_transform_picker(self.screen, cur_nf, self.anim_time, mouse_pos)
+                else:
+                    self.noelle_picker_open = False
+                    self._active_ui_buttons = hud_btns
+            elif self.state == "paused":
+                self._active_ui_buttons = self.ui.draw_pause_screen(
+                    self.screen,
+                    self.current_level,
+                    self.mode,
+                    mouse_pos,
+                    anim_time=self.anim_time,
+                    is_fullscreen=self.is_fullscreen,
+                )
+            elif self.state == "victory":
+                stars = self.current_level.compute_stars(self.score)
+                is_last = self.mode == "campaign" and self.current_level_idx == len(self.levels) - 1
+                self._active_ui_buttons = self.ui.draw_victory_screen(
+                    self.screen,
+                    self.current_level,
+                    self.mode,
+                    self.destruction_score,
+                    self.bonus_score,
+                    self.unused_birds_awarded,
+                    stars,
+                    self.endless_total_score,
+                    self.endless_bonus_birds,
+                    is_last,
+                    self.victory_elapsed,
+                    mouse_pos,
+                    gold_earned=self.level_gold_earned,
+                    emeralds_earned=self.level_emeralds_earned,
+                    chest_opened=self.level_chest_opened,
+                )
+            elif self.state == "gameover":
+                self._active_ui_buttons = self.ui.draw_gameover_screen(
+                    self.screen,
+                    self.current_level,
+                    self.mode,
+                    self.score,
+                    self.endless_total_score,
+                    self.endless_best_wave,
+                    self.endless_best_score,
+                    len(self.pigs),
+                    self.anim_time,
+                    mouse_pos,
+                )
+
+        if not self.headless:
+            pygame.display.flip()
+
+    def run(self) -> None:
+        while self.running:
+            dt = min(0.035, self.clock.tick(FPS) / 1000.0)
+            for event in pygame.event.get():
+                self.handle_event(event)
+            self.update(dt)
+            self.render()
+        pygame.quit()
