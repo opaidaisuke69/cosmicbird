@@ -4128,9 +4128,11 @@ class Bird:
             return False
         self.ability_used = True
         self.ability_pop_timer = 0.24
+        game.level_skills_used = getattr(game, "level_skills_used", 0) + 1
         game.sounds.play_ability_for_bird(self.bird_key)
         prev_tm = getattr(game, "_active_ability_tier_mult", 1.0)
-        game._active_ability_tier_mult = self.get_tier_damage_mult()
+        chal_skill_m = float(getattr(game, "_challenge_skill_dmg_mult", 1.0))
+        game._active_ability_tier_mult = self.get_tier_damage_mult() * chal_skill_m
         try:
             self._do_ability(game)
         finally:

@@ -1088,14 +1088,21 @@ class Pig:
         self.boss_damage_scale = max(1.0, float(boss_damage_scale))
         self.enraged = False
         self._just_enraged = False
+        self.enrage_hp_ratio = 0.50
         self.shielded_by_pylon = False
         if self.is_boss or self.is_miniboss:
             bcfg = get_boss_design(self.boss_design_id)
             self.display_name = bcfg["name"] if self.is_boss else bcfg["miniboss_name"]
             self.boss_title = bcfg["title"]
+            self.enrage_form_name = str(bcfg.get("enrage_form_name", "AWAKENED ENRAGE"))
+            self.enrage_aura_color = tuple(bcfg.get("enrage_aura", (255, 36, 58)))
+            self.enrage_core_color = tuple(bcfg.get("enrage_core", (255, 206, 78)))
         else:
             self.display_name = str(self.cfg["name"])
             self.boss_title = ""
+            self.enrage_form_name = ""
+            self.enrage_aura_color = (255, 36, 58)
+            self.enrage_core_color = (255, 206, 78)
         self.radius = float(self.cfg["radius"])
         self.alive = True
         self.hit_flash = 0.0
@@ -1222,7 +1229,7 @@ class Pig:
             self._boss_idle_reset = 0.0
         self.hp -= dmg
         self.hit_flash = 0.16 if (self.is_boss or self.is_miniboss) else 0.14
-        if (self.is_boss or self.is_miniboss) and (not self.enraged) and 0.0 < self.hp <= self.max_hp * 0.50:
+        if (self.is_boss or self.is_miniboss) and (not self.enraged) and 0.0 < self.hp <= self.max_hp * self.enrage_hp_ratio:
             self.enraged = True
             self._just_enraged = True
         if self.hp <= 0.0:
@@ -1372,20 +1379,20 @@ class Pig:
                 frost_tint=self.frost_timer,
                 enraged=self.enraged,
             )
-            bw = 148 if self.is_boss else 92
+            bw = 156 if self.is_boss else 98
             bh = 11 if self.is_boss else 8
             bx = int(sx - bw // 2)
-            by = int(sy - r * 1.72 - bh)
+            by = int(sy - r * (2.06 if self.enraged else 1.72) - bh)
             hp_ratio = max(0.0, min(1.0, self.hp / max(1.0, self.max_hp)))
             tr_ratio = max(hp_ratio, min(1.0, self.hp_trail / max(1.0, self.max_hp)))
             pygame.draw.rect(surface, (14, 16, 28), (bx - 2, by - 2, bw + 4, bh + 4), border_radius=5)
             if tr_ratio > 0.0:
                 pygame.draw.rect(surface, (255, 236, 172), (bx, by, max(2, int(bw * tr_ratio)), bh), border_radius=3)
-            bar_col = (255, 22, 54) if self.enraged else ((242, 46, 62) if self.is_boss else (255, 152, 36))
+            en_c = self.enrage_aura_color if self.enraged else ((242, 46, 62) if self.is_boss else (255, 152, 36))
             if hp_ratio > 0.0:
-                pygame.draw.rect(surface, bar_col, (bx, by, max(2, int(bw * hp_ratio)), bh), border_radius=3)
-            pygame.draw.rect(surface, (255, 58, 78) if self.enraged else GOLD, (bx - 2, by - 2, bw + 4, bh + 4), 2 if self.enraged else 1, border_radius=5)
-            en_tag = " [ENRAGED]" if self.enraged else ""
+                pygame.draw.rect(surface, en_c, (bx, by, max(2, int(bw * hp_ratio)), bh), border_radius=3)
+            pygame.draw.rect(surface, self.enrage_core_color if self.enraged else GOLD, (bx - 2, by - 2, bw + 4, bh + 4), 2 if self.enraged else 1, border_radius=5)
+            en_tag = " [AWAKENED!]" if self.enraged else ""
             tag_str = (
                 f"BOSS #{self.boss_design_id + 1}{en_tag} {int(math.ceil(self.hp)):,}"
                 if self.is_boss
@@ -1394,7 +1401,7 @@ class Pig:
             tag_s = render_outlined_text(
                 tag_str,
                 get_font(12 if self.is_boss else 10, bold=True),
-                (255, 92, 108) if self.enraged else (GOLD if self.is_boss else (255, 206, 98)),
+                self.enrage_core_color if self.enraged else (GOLD if self.is_boss else (255, 206, 98)),
                 outline_width=1,
             )
             surface.blit(tag_s, tag_s.get_rect(center=(int(sx), by - 10)))

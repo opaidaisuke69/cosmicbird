@@ -12,6 +12,15 @@ import pymunk
 
 from birds import BIRD_ORDER
 from boss_art import BOSS_DESIGNS, get_boss_design
+from challenges import (
+    BATTLEFIELD_CHALLENGES,
+    CHALLENGE_BY_KEY,
+    compute_stars_from_tasks,
+    evaluate_star_tasks,
+    generate_star_tasks_for_level,
+    get_challenge_by_key,
+    get_challenge_for_level,
+)
 from constants import (
     GOLD,
     GROUND_Y,
@@ -185,73 +194,13 @@ class ChestSpec:
     emerald_reward: int = 6
 
 
-BATTLEFIELD_MODIFIERS: list[dict] = [
-    {
-        "key": "volatile_kegs",
-        "name": "VOLATILE POWDER KEGS",
-        "desc": "TNT Blasts +28% Radius & Chain Fury!",
-        "color": (255, 138, 48),
-        "wind_accel": 0.0,
-        "gravity_mult": 1.0,
-    },
-    {
-        "key": "cosmic_wind_east",
-        "name": "COSMIC TAILWIND >>>",
-        "desc": "Strong East Wind Boosts Long Shots!",
-        "color": (92, 232, 255),
-        "wind_accel": 130.0,
-        "gravity_mult": 1.0,
-    },
-    {
-        "key": "cosmic_wind_west",
-        "name": "HEADWIND STORM <<<",
-        "desc": "Fierce Headwind — Aim High & Lead!",
-        "color": (122, 198, 255),
-        "wind_accel": -125.0,
-        "gravity_mult": 1.0,
-    },
-    {
-        "key": "low_gravity",
-        "name": "LOW-G NEBULA (0.78x)",
-        "desc": "Soaring Arcs & Floating Collapses!",
-        "color": (198, 128, 255),
-        "wind_accel": 0.0,
-        "gravity_mult": 0.78,
-    },
-    {
-        "key": "heavy_crush",
-        "name": "CRUSHING GRAVITY (1.22x)",
-        "desc": "Heavy Roofs Flatten Enemies Below!",
-        "color": (255, 96, 118),
-        "wind_accel": 0.0,
-        "gravity_mult": 1.22,
-    },
-    {
-        "key": "shield_pylons",
-        "name": "CURSED SHIELD PYLONS",
-        "desc": "Smash Glowing Crystal Blocks to Drop Pig Shields!",
-        "color": (108, 248, 238),
-        "wind_accel": 0.0,
-        "gravity_mult": 1.0,
-    },
-    {
-        "key": "warlord_bounty",
-        "name": "WARLORD BOUNTY (+35%)",
-        "desc": "High-Stakes Raid: +35% Bonus Score & Gold!",
-        "color": GOLD,
-        "wind_accel": 0.0,
-        "gravity_mult": 1.0,
-    },
-]
+# Alias all 50 Battlefield Challenges from challenges.py for full compatibility
+BATTLEFIELD_MODIFIERS: list[dict] = BATTLEFIELD_CHALLENGES
 
 
-def get_modifier_for_level(level_num: int, is_endless: bool = False) -> dict | None:
-    """Assign an exciting deterministic Battlefield Challenge Modifier on Levels/Waves >= 2."""
-    lv = int(level_num)
-    if lv < 2:
-        return None
-    idx = (lv * 3 + (2 if is_endless else 0)) % len(BATTLEFIELD_MODIFIERS)
-    return BATTLEFIELD_MODIFIERS[idx]
+def get_modifier_for_level(level_num: int, is_endless: bool = False) -> dict:
+    """Assign one of all 50 Battlefield Challenges deterministically for every Level & Endless Wave!"""
+    return get_challenge_for_level(level_num, is_endless=is_endless)
 
 
 @dataclass
@@ -282,73 +231,122 @@ class Level:
     banners: list[BannerSpec] = field(default_factory=list)
     chests: list[ChestSpec] = field(default_factory=list)
     star_thresholds: tuple[int, int, int] = (25000, 38000, 50000)
+    star_tasks: list[dict] = field(default_factory=list)
+    modifier_id: int = 0
     modifier_key: str = ""
     modifier_name: str = ""
     modifier_desc: str = ""
+    modifier_category: str = ""
     modifier_color: tuple[int, int, int] = GOLD
+    modifier_cfg: dict = field(default_factory=dict)
     wind_accel: float = 0.0
     gravity_mult: float = 1.0
 
     def __post_init__(self) -> None:
-        if not self.modifier_key and self.number >= 2:
-            mod = get_modifier_for_level(self.number, is_endless=self.is_endless)
-            if mod is not None:
-                self.modifier_key = str(mod["key"])
-                self.modifier_name = str(mod["name"])
-                self.modifier_desc = str(mod["desc"])
-                self.modifier_color = tuple(mod["color"])
-                self.wind_accel = float(mod["wind_accel"])
-                self.gravity_mult = float(mod["gravity_mult"])
+        mod = get_challenge_by_key(self.modifier_key) if self.modifier_key else get_challenge_for_level(self.number, is_endless=self.is_endless)
+        if mod is not None:
+            self.modifier_cfg = dict(mod)
+            self.modifier_id = int(mod["id"])
+            self.modifier_key = str(mod["key"])
+            self.modifier_name = str(mod["name"])
+            self.modifier_desc = str(mod["desc"])
+            self.modifier_category = str(mod.get("category", "Cosmic"))
+            self.modifier_color = tuple(mod["color"])
+            self.wind_accel = float(mod.get("wind_accel", 0.0))
+            self.gravity_mult = float(mod.get("gravity_mult", 1.0))
+        if not self.star_tasks:
+            tnt_cnt = sum(1 for blk in self.blocks if blk.material == "tnt") + int(self.modifier_cfg.get("extra_tnt", 0))
+            self.star_tasks = generate_star_tasks_for_level(
+                self.number,
+                is_boss=bool(self.is_boss_level),
+                is_miniboss=bool(self.is_miniboss_level),
+                is_endless=bool(self.is_endless),
+                block_count=len(self.blocks),
+                pig_count=len(self.pigs),
+                tnt_count=tnt_cnt,
+                squad_size=max(1, len(self.birds)),
+                challenge_key=self.modifier_key,
+            )
 
     def spawn(self, space: pymunk.Space) -> tuple[list[Block], list[Pig]]:
-        spawned_blocks = [
-            Block(
+        mcfg = self.modifier_cfg or {}
+        blk_hp_mult = float(mcfg.get("block_hp_mult", 1.0))
+        elast_bonus = float(mcfg.get("block_elasticity_bonus", 0.0))
+        fric_mult = float(mcfg.get("block_friction_mult", 1.0))
+        extra_tnt = int(mcfg.get("extra_tnt", 0))
+        n_pyl_cfg = int(mcfg.get("shield_pylons", 0))
+        pig_hp_mult = float(mcfg.get("pig_hp_mult", 1.0))
+        enrage_ratio = float(mcfg.get("pig_enrage_hp_ratio", 0.50))
+
+        # Optional extra_tnt challenge: convert up to N compact non-TNT blocks into live TNT crates (zero geometry shift!)
+        tnt_convert_idxs: set[int] = set()
+        if extra_tnt > 0 and self.blocks:
+            cands_tnt = [
+                (idx, b) for idx, b in enumerate(self.blocks)
+                if b.material != "tnt" and b.width <= 76.0 and b.height <= 76.0
+            ]
+            if not cands_tnt:
+                cands_tnt = [(idx, b) for idx, b in enumerate(self.blocks) if b.material != "tnt"]
+            if cands_tnt:
+                step = max(1, len(cands_tnt) // (extra_tnt + 1))
+                for ti in range(min(extra_tnt, len(cands_tnt))):
+                    tnt_convert_idxs.add(cands_tnt[min(len(cands_tnt) - 1, (ti + 1) * step)][0])
+
+        spawned_blocks: list[Block] = []
+        for idx, b in enumerate(self.blocks):
+            mat = "tnt" if idx in tnt_convert_idxs else b.material
+            blk = Block(
                 space,
                 b.x,
                 b.y,
                 b.width,
                 b.height,
-                b.material,
+                mat,
                 b.angle,
-                durability_scale=self.durability_scale,
+                durability_scale=self.durability_scale * blk_hp_mult,
                 wall_design_id=(b.wall_design_id if b.wall_design_id > 0 else self.wall_design_id),
             )
-            for b in self.blocks
-        ]
-        # Designate 1-2 glowing Cursed Shield Pylon blocks when the Shield Pylons modifier is active!
-        if self.modifier_key == "shield_pylons" and spawned_blocks:
+            if elast_bonus > 0.0:
+                blk.shape.elasticity = min(0.86, float(blk.shape.elasticity) + elast_bonus)
+            if fric_mult != 1.0:
+                blk.shape.friction = max(0.08, float(blk.shape.friction) * fric_mult)
+            if mcfg.get("frost_aura", False):
+                blk.frost_timer = 999.0
+            spawned_blocks.append(blk)
+
+        # Designate 1-3 glowing Cursed Shield Pylon blocks when a Shield Pylon challenge is active!
+        if n_pyl_cfg > 0 and spawned_blocks:
             cands = [blk for blk in spawned_blocks if blk.material != "tnt" and blk.width >= 24.0]
             if cands:
                 cands.sort(key=lambda blk: float(blk.body.position.y))
-                n_pyl = 2 if len(cands) >= 14 else 1
+                n_pyl = min(n_pyl_cfg, max(1, len(cands) // 4))
                 step = max(1, len(cands) // (n_pyl + 1))
                 for pi in range(n_pyl):
                     cands[min(len(cands) - 1, (pi + 1) * step)].is_shield_pylon = True
-        spawned_pigs = [
-            Pig(
+
+        spawned_pigs: list[Pig] = []
+        for p in self.pigs:
+            hp_ov = (float(p.hp_override) * pig_hp_mult) if p.hp_override is not None else None
+            pig = Pig(
                 space,
                 p.x,
                 p.y,
                 p.tier,
-                hp_override=p.hp_override,
+                hp_override=hp_ov,
                 boss_design_id=p.boss_design_id,
                 boss_level=self.number,
-                pig_hp_scale=self.pig_hp_scale,
+                pig_hp_scale=self.pig_hp_scale * (1.0 if hp_ov is not None else pig_hp_mult),
                 boss_damage_scale=self.boss_damage_scale,
             )
-            for p in self.pigs
-        ]
+            pig.enrage_hp_ratio = enrage_ratio
+            spawned_pigs.append(pig)
         return spawned_blocks, spawned_pigs
 
-    def compute_stars(self, score: int) -> int:
-        s1, s2, s3 = self.star_thresholds
-        if score >= s3:
-            return 3
-        if score >= s2:
-            return 2
-        if score >= s1:
-            return 1
-        return 1
+    def compute_stars(self, score: int = 0, task_results: list[dict] | None = None, victory: bool = True) -> int:
+        """Compute earned stars (1..3) strictly from completed Star Tasks (NOT score points!)."""
+        if task_results is not None:
+            return compute_stars_from_tasks(task_results, victory=victory)
+        return 1 if victory else 0
 
 
 class _CastleBuilder:

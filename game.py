@@ -9,6 +9,11 @@ import pymunk
 
 from background import ParallaxBackground
 from birds import BIRD_ORDER, Bird
+from challenges import (
+    adapt_star_tasks_for_squad,
+    compute_stars_from_tasks,
+    evaluate_star_tasks,
+)
 from constants import (
     CAMERA_FOLLOW_SMOOTH,
     CAMERA_MAX_X,
@@ -393,7 +398,17 @@ class Game:
         self.active_level = lvl
         self.bird_damage_scale = self.get_bird_damage_scale(lvl)
         self._init_physics_space()
-        # Apply Dynamic Battlefield Gravity Modifier (e.g. Low-G Nebula 0.78x or Crushing Gravity 1.22x!)
+        mcfg = getattr(lvl, "modifier_cfg", None) or {}
+        self._challenge_cfg = dict(mcfg)
+        self._challenge_bird_dmg_mult = float(mcfg.get("bird_dmg_mult", 1.0))
+        self._challenge_skill_dmg_mult = float(mcfg.get("skill_dmg_mult", 1.0))
+        self._challenge_score_mult = float(mcfg.get("score_mult", 1.0))
+        self._challenge_combo_gold_mult = float(mcfg.get("combo_gold_mult", 1.0))
+        self._challenge_tnt_mult = float(mcfg.get("tnt_mult", 1.0))
+        self._challenge_launch_mult = float(mcfg.get("launch_power_mult", 1.0))
+        self._challenge_hazard_timer = 2.6
+        self._challenge_acid_timer = 0.85
+        # Apply Dynamic Battlefield Gravity Modifier (e.g. Zero-G 0.60x, Low-G 0.76x, Crushing 1.24x, Singularity 1.42x!)
         self.space.gravity = (0.0, GRAVITY * float(getattr(lvl, "gravity_mult", 1.0)))
         self.particles.clear()
         self.background.set_theme(lvl.theme)
@@ -402,7 +417,8 @@ class Game:
         for blk in self.blocks:
             blk.level_damage_boost = self.bird_damage_scale
         # Activate Cursed Shield Pylons if present on this stage!
-        has_pylon = any(getattr(b, "is_shield_pylon", False) and b.alive for b in self.blocks)
+        init_pylons = sum(1 for b in self.blocks if getattr(b, "is_shield_pylon", False) and b.alive)
+        has_pylon = init_pylons > 0
         for p in self.pigs:
             p.shielded_by_pylon = has_pylon
         self.combo_count = 0
@@ -435,7 +451,7 @@ class Game:
             for ch in getattr(lvl, "chests", [])
         ]
         self.active_potions.clear()
-        self.slingshot.launch_power_mult = 1.0
+        self.slingshot.launch_power_mult = self._challenge_launch_mult
         self.slingshot.set_skin(self.equipped_slingshot)
         self.level_gold_earned = 0
         self.level_emeralds_earned = 0
@@ -475,6 +491,31 @@ class Game:
         self.slingshot.reset_with_lineup(lineup)
         self.sounds.preload_birds(lineup)
 
+        # Initialize Task-Based 3-Star Mission Tracker (replaces score-based stars!)
+        self.active_star_tasks: list[dict] = adapt_star_tasks_for_squad(
+            list(getattr(lvl, "star_tasks", []) or []),
+            squad_size=max(1, len(lineup)),
+            initial_pylons=init_pylons,
+        )
+        self.level_initial_blocks = len(self.blocks)
+        self.level_blocks_destroyed = 0
+        self.level_initial_pigs = len(self.pigs)
+        self.level_max_combo = 0
+        self.level_skills_used = 0
+        self.level_potions_used = 0
+        self.level_elapsed = 0.0
+        self.level_launches = 0
+        self.level_shot_kills = 0
+        self.level_max_shot_kills = 0
+        self.level_tnt_detonated = 0
+        self.level_direct_boss_hits = 0
+        self.level_enraged_boss_slain = False
+        self.level_initial_pylons = init_pylons
+        self.level_pylons_broken = 0
+        self._final_unused_birds = 0
+        self._victory_task_results: list[dict] = []
+        self._victory_stars = 1
+
         self.score = 0
         self.destruction_score = 0
         self.bonus_score = 0
@@ -499,6 +540,36 @@ class Game:
 
     def _get_available_birds(self) -> list[str]:
         return [k for k in BIRD_ORDER if (k not in LIMITED_CHARACTER_KEYS) or (k in self.unlocked_limited)]
+
+    def get_live_star_task_results(self, victory: bool = False) -> list[dict]:
+        """Compute live or final status for all 3 Star Tasks (1 Star per completed task — NOT points!)."""
+        if victory and self._victory_task_results:
+            return self._victory_task_results
+        rem_pigs = sum(1 for p in self.pigs if p.alive)
+        if victory or self.turn_phase == "victory_bonus":
+            unused_b = int(self._final_unused_birds)
+        elif self.turn_phase == "aiming" and rem_pigs > 0:
+            unused_b = max(0, int(self.slingshot.remaining_count) - 1)
+        else:
+            unused_b = int(self.slingshot.remaining_count)
+        stats = {
+            "initial_pigs": self.level_initial_pigs,
+            "remaining_pigs": 0 if victory else rem_pigs,
+            "initial_blocks": self.level_initial_blocks,
+            "blocks_destroyed": self.level_blocks_destroyed,
+            "max_combo": self.level_max_combo,
+            "skills_used": self.level_skills_used,
+            "potions_used": self.level_potions_used,
+            "elapsed": self.level_elapsed,
+            "unused_birds": unused_b,
+            "max_shot_kills": self.level_max_shot_kills,
+            "tnt_detonated": self.level_tnt_detonated,
+            "direct_boss_hits": self.level_direct_boss_hits,
+            "enraged_boss_slain": self.level_enraged_boss_slain,
+            "initial_pylons": self.level_initial_pylons,
+            "pylons_broken": self.level_pylons_broken,
+        }
+        return evaluate_star_tasks(self.active_star_tasks, stats, victory=victory)
 
     def _get_selector_context(self) -> tuple[str, int, bool, bool, int, list[str]]:
         """Return (mode, level_or_wave_num, is_boss, is_miniboss, max_points, squad_ref) for unified Squad Selector."""
@@ -671,12 +742,13 @@ class Game:
 
         base_dmg = (impulse - MIN_COLLISION_IMPULSE) * 0.115
         fury_mult = 1.65 if "fury_elixir" in self.active_potions else 1.0
+        chal_bird_mult = float(getattr(self, "_challenge_bird_dmg_mult", 1.0))
 
         for target, hitter in ((ent_a, ent_b), (ent_b, ent_a)):
             if isinstance(target, Block) and target.alive:
                 if isinstance(hitter, Bird):
                     t_dmg = hitter.get_tier_damage_mult()
-                    mult = hitter.get_material_multiplier(target.material) * t_dmg * fury_mult
+                    mult = hitter.get_material_multiplier(target.material) * t_dmg * fury_mult * chal_bird_mult
                     dmg = base_dmg * mult
                     # Guarantee a fast direct bird strike ALWAYS visibly dents/damages even high-tier walls!
                     if rel_speed >= 220.0 and target.material != "tnt":
@@ -702,7 +774,9 @@ class Game:
                 if (target.is_boss or target.is_miniboss) and not isinstance(hitter, Bird):
                     if any(d.alive and d.skill_key == "black_moon" for d in self.yami_dark_magics):
                         continue
-                pig_mult = (1.65 * hitter.get_tier_damage_mult() * fury_mult) if isinstance(hitter, Bird) else 1.35
+                if isinstance(hitter, Bird) and (target.is_boss or target.is_miniboss):
+                    self.level_direct_boss_hits += 1
+                pig_mult = (1.65 * hitter.get_tier_damage_mult() * fury_mult * chal_bird_mult) if isinstance(hitter, Bird) else 1.35
                 self._pending_damage.append((target, base_dmg * pig_mult))
 
     def is_pig_inside_wall(self, pig: Pig) -> bool:
@@ -931,6 +1005,7 @@ class Game:
     def _register_combo_hit(self, px: float, py: float, is_pig: bool = False) -> float:
         """Advance live destruction combo streak, awarding escalating score multiplier & bonus Gold coins!"""
         self.combo_count += (2 if is_pig else 1)
+        self.level_max_combo = max(self.level_max_combo, self.combo_count)
         self.combo_timer = 2.45
         c = self.combo_count
         if c >= 18:
@@ -946,10 +1021,12 @@ class Game:
         prev_mult = self.combo_mult
         self.combo_mult = mult
         if mult > prev_mult and tag:
-            self.gold += bonus_g
-            self.level_gold_earned += bonus_g
+            gold_mult = float(getattr(self, "_challenge_combo_gold_mult", 1.0))
+            award_g = max(1, int(round(bonus_g * gold_mult)))
+            self.gold += award_g
+            self.level_gold_earned += award_g
             self.particles.spawn_ring(px, py, 95.0, GOLD, duration=0.30, width=5, fill_alpha=60)
-            self.particles.spawn_text(px, py - 42, f"{tag} +{bonus_g}G", GOLD, size=24, duration=1.25)
+            self.particles.spawn_text(px, py - 42, f"{tag} +{award_g}G", GOLD, size=24, duration=1.25)
         return mult
 
     def _destroy_block(self, block: Block) -> None:
@@ -961,8 +1038,9 @@ class Game:
         bw, bh = block.width, block.height
         mat = block.material
         was_pylon = bool(getattr(block, "is_shield_pylon", False))
+        self.level_blocks_destroyed += 1
         mult = self._register_combo_hit(px, py, is_pig=False)
-        bounty = 1.35 if getattr(self.active_level, "modifier_key", "") == "warlord_bounty" else 1.0
+        bounty = float(getattr(self, "_challenge_score_mult", 1.0))
         score_val = int(round(block.score_value * mult * bounty))
         block.remove_from_space()
 
@@ -972,6 +1050,7 @@ class Game:
         self.particles.spawn_text(px, py - 12, f"+{score_val:,}", (255, 240, 178), size=18, duration=0.85)
 
         if was_pylon:
+            self.level_pylons_broken += 1
             rem_pylons = sum(1 for b in self.blocks if b.alive and getattr(b, "is_shield_pylon", False))
             self.score += 5000
             self.gold += 35
@@ -988,16 +1067,17 @@ class Game:
 
         if mat == "tnt" and not block.detonated:
             block.detonated = True
+            self.level_tnt_detonated += 1
             cfg = MATERIALS["tnt"]
-            vol = getattr(self.active_level, "modifier_key", "") == "volatile_kegs"
+            tnt_m = float(getattr(self, "_challenge_tnt_mult", 1.0))
             self.trigger_explosion(
                 px,
                 py,
-                radius=float(cfg["explosion_radius"]) * (1.28 if vol else 1.0),
-                force=float(cfg["explosion_force"]) * (1.18 if vol else 1.0),
-                damage=float(cfg["explosion_damage"]) * (1.25 if vol else 1.0),
-                shake=22.0 if vol else 20.0,
-                label="VOLATILE BOOM!" if vol else "TNT BOOM!",
+                radius=float(cfg["explosion_radius"]) * tnt_m,
+                force=float(cfg["explosion_force"]) * (1.0 + (tnt_m - 1.0) * 0.65),
+                damage=float(cfg["explosion_damage"]) * tnt_m,
+                shake=23.0 if tnt_m > 1.05 else 20.0,
+                label="VOLATILE BOOM!" if tnt_m > 1.05 else "TNT BOOM!",
                 tier_mult=1.0,
             )
 
@@ -1007,8 +1087,11 @@ class Game:
         px, py = float(pig.body.position.x), float(pig.body.position.y)
         vx, vy = float(pig.body.velocity.x), float(pig.body.velocity.y)
         ang = float(pig.body.angle)
+        self.level_shot_kills += 1
+        self.level_max_shot_kills = max(self.level_max_shot_kills, self.level_shot_kills)
         mult = self._register_combo_hit(px, py, is_pig=True)
-        bounty = 1.35 if getattr(self.active_level, "modifier_key", "") == "warlord_bounty" else 1.0
+        bounty = float(getattr(self, "_challenge_score_mult", 1.0))
+        gold_m = float(getattr(self, "_challenge_combo_gold_mult", 1.0))
         score_val = int(round(pig.score_value * mult * bounty))
         rad = pig.radius
         tier = pig.tier
@@ -1020,9 +1103,12 @@ class Game:
         pig.remove_from_space()
 
         self.score += score_val
-        if bounty > 1.0:
-            self.gold += 15
-            self.level_gold_earned += 15
+        if gold_m > 1.05:
+            g_kill = int(round(14 * gold_m))
+            self.gold += g_kill
+            self.level_gold_earned += g_kill
+        if was_enraged and (is_boss or is_miniboss):
+            self.level_enraged_boss_slain = True
         self.sounds.play("pig_hurt", volume=0.95 if (is_boss or is_miniboss) else 0.72, cooldown=0.06)
         self.dying_pigs.append(DyingPigEffect(px, py, rad, tier, score_val, angle=ang, vx=vx, vy=vy, boss_design_id=b_did))
         if is_boss:
@@ -1282,6 +1368,7 @@ class Game:
 
         self.potions[potion_key] -= 1
         self.active_potions.add(potion_key)
+        self.level_potions_used += 1
         self._save_records()
 
         sx, sy = float(self.slingshot.anchor[0]), float(self.slingshot.anchor[1])
@@ -1295,7 +1382,7 @@ class Game:
             self.particles.spawn_ring(sx, sy, 185.0, (255, 92, 52), duration=0.45, width=8, fill_alpha=80)
             self.particles.spawn_text(sx + 60.0, sy - 64.0, "FURY ELIXIR! +65% BIRD DAMAGE!", (255, 206, 72), size=26, duration=1.5)
         elif potion_key == "titan_tonic":
-            self.slingshot.launch_power_mult = 1.32
+            self.slingshot.launch_power_mult = 1.32 * float(getattr(self, "_challenge_launch_mult", 1.0))
             self.sounds.play("potion_buff", volume=0.96, cooldown=0.0)
             self.particles.spawn_ring(sx, sy, 195.0, GOLD, duration=0.45, width=8, fill_alpha=82)
             self.particles.spawn_text(sx + 60.0, sy - 64.0, "TITAN TONIC! +32% SLING POWER!", GOLD, size=26, duration=1.5)
@@ -1948,6 +2035,8 @@ class Game:
                             p_alive.reset_turn_damage()
                     bird.launch(self.space, launch_pos, launch_vel)
                     self.active_birds = [bird]
+                    self.level_launches += 1
+                    self.level_shot_kills = 0
                     self.turn_phase = "flying"
                     self.cam_manual_override = False
                     self.settle_wait_timer = 0.0
@@ -2092,12 +2181,47 @@ class Game:
                     still_waiting.append((t_rem, tnt_blk))
             self._delayed_tnt = still_waiting
 
-        wind_accel = float(getattr(self.active_level, "wind_accel", 0.0)) if self.active_level is not None else 0.0
+        # Active level play clock (for Speed Clear Star Tasks — pauses during victory bonus & pause menu!)
+        if self.turn_phase in ("aiming", "flying", "settling"):
+            self.level_elapsed += dt
+
+        mcfg = getattr(self, "_challenge_cfg", {}) or {}
+        # Dynamic Gravity Pulse Waves (e.g. Gravity Pulse Waves / Chaos Rift Anomaly!)
+        g_base = float(mcfg.get("gravity_mult", 1.0))
+        g_amp = float(mcfg.get("gravity_pulse_amp", 0.0))
+        if g_amp > 0.0:
+            g_freq = float(mcfg.get("gravity_pulse_freq", 1.15))
+            g_now = max(0.45, g_base + math.sin(self.anim_time * g_freq) * g_amp)
+            self.space.gravity = (0.0, GRAVITY * g_now)
+
+        # Periodic Battlefield Challenge Hazards (Meteors, Sky Lightning, Tectonic Quakes, Acid Rain!)
+        if self.settle_grace_timer <= 0.0 and self.turn_phase in ("aiming", "flying", "settling") and self.pigs:
+            self._step_challenge_hazards(dt, mcfg)
+
+        wind_base = float(mcfg.get("wind_accel", 0.0))
+        gust_amp = float(mcfg.get("wind_gust_amp", 0.0))
+        gust_freq = float(mcfg.get("wind_gust_freq", 1.2))
+        wind_accel = wind_base + (math.sin(self.anim_time * gust_freq) * gust_amp if gust_amp > 0.0 else 0.0)
+        updraft_accel = float(mcfg.get("updraft_accel", 0.0))
+        vortex_pull = float(mcfg.get("vortex_pull", 0.0))
+        vortex_cx, vortex_cy = 1580.0, 290.0
+
         sub_dt = dt / PHYSICS_SUBSTEPS
         for _ in range(PHYSICS_SUBSTEPS):
             for bird in list(self.active_birds):
-                if wind_accel != 0.0 and bird.alive and bird.launched and not bird.has_collided:
-                    bird.body.apply_force_at_world_point((wind_accel * bird.body.mass, 0.0), bird.body.position)
+                if bird.alive and bird.launched and not bird.has_collided:
+                    fx = wind_accel * bird.body.mass
+                    fy = updraft_accel * bird.body.mass
+                    if vortex_pull > 0.0:
+                        dx_v = vortex_cx - float(bird.body.position.x)
+                        dy_v = vortex_cy - float(bird.body.position.y)
+                        dist_v = math.hypot(dx_v, dy_v)
+                        if 45.0 < dist_v < 560.0:
+                            pull_f = vortex_pull * (1.0 - dist_v / 560.0) * bird.body.mass
+                            fx += (dx_v / dist_v) * pull_f
+                            fy += (dy_v / dist_v) * pull_f
+                    if fx != 0.0 or fy != 0.0:
+                        bird.body.apply_force_at_world_point((fx, fy), bird.body.position)
                 bird.update(sub_dt, self)
             for blk in list(self.blocks):
                 if blk.alive and (blk.bubble_timer > 0.0 or blk.anti_grav_timer > 0.0 or blk.acid_timer > 0.0):
@@ -2151,16 +2275,20 @@ class Game:
         for pig in self.pigs:
             if pig.alive:
                 pig.update(dt, threat_pos=threat_pos)
-                # Boss / Mini-Boss Evil Enrage Phase 2 Shockwave Trigger (<50% HP)!
+                # Boss / Mini-Boss Awakened Phase-2 Enrage Metamorphosis Shockwave (<50% or Blood Moon <75% HP)!
                 if getattr(pig, "_just_enraged", False):
                     pig._just_enraged = False
                     epx, epy = float(pig.body.position.x), float(pig.body.position.y)
-                    self.particles.spawn_ring(epx, epy, pig.radius * 3.8, (255, 36, 58), duration=0.55, width=7, fill_alpha=52)
-                    self.particles.spawn_ring(epx, epy, pig.radius * 2.4, (255, 192, 64), duration=0.40, width=4, fill_alpha=0)
-                    self.particles.spawn_screen_flash((255, 28, 48), alpha=85, duration=0.26)
-                    self.particles.spawn_text(epx, epy - pig.radius - 26, "EVIL ENRAGE! (+ARMOR)", (255, 76, 92), size=28, duration=1.65)
-                    self.particles.add_shake(20.0)
-                    self.hitstop_timer = max(self.hitstop_timer, 0.038)
+                    e_col = getattr(pig, "enrage_aura_color", (255, 36, 58))
+                    e_core = getattr(pig, "enrage_core_color", (255, 206, 78))
+                    e_form = getattr(pig, "enrage_form_name", "AWAKENED ENRAGE")
+                    self.particles.spawn_ring(epx, epy, pig.radius * 4.4, e_col, duration=0.62, width=9, fill_alpha=64)
+                    self.particles.spawn_ring(epx, epy, pig.radius * 2.8, e_core, duration=0.45, width=5, fill_alpha=0)
+                    self.particles.spawn_ring(epx, epy, pig.radius * 1.9, (255, 255, 255), duration=0.28, width=3, fill_alpha=0)
+                    self.particles.spawn_screen_flash(e_col, alpha=95, duration=0.28)
+                    self.particles.spawn_text(epx, epy - pig.radius - 36, f"PHASE 2: {e_form}!", e_core, size=27, duration=1.85)
+                    self.particles.add_shake(22.0)
+                    self.hitstop_timer = max(self.hitstop_timer, 0.042)
                     self.sounds.play("explosion", volume=0.95, cooldown=0.05)
                     # Shockwave rattle on nearby debris blocks
                     for blk in self.blocks:
@@ -2439,6 +2567,7 @@ class Game:
     def _begin_victory_bonus(self) -> None:
         self.slingshot.cancel_drag()
         self._unlock_boss_chests(colossal_only=None)
+        self._final_unused_birds = int(self.slingshot.remaining_count)
         self.destruction_score = self.score
         self.bonus_score = 0
         self.unused_birds_awarded = 0
@@ -2448,8 +2577,13 @@ class Game:
 
     def _finish_victory(self) -> None:
         lvl = self.current_level
-        stars = lvl.compute_stars(self.score)
+        self._victory_task_results = self.get_live_star_task_results(victory=True)
+        stars = compute_stars_from_tasks(self._victory_task_results, victory=True)
+        self._victory_stars = stars
         clr_gold, clr_em = compute_level_clear_rewards(lvl.number, stars, is_endless=(self.mode == "endless"))
+        gold_m = float(getattr(self, "_challenge_combo_gold_mult", 1.0))
+        if gold_m > 1.05:
+            clr_gold = int(round(clr_gold * (1.0 + (gold_m - 1.0) * 0.55)))
         self.gold += clr_gold
         self.emeralds += clr_em
         self.level_gold_earned += clr_gold
@@ -2479,6 +2613,139 @@ class Game:
     # ------------------------------------------------------------------
     # Rendering
     # ------------------------------------------------------------------
+
+    def _step_challenge_hazards(self, dt: float, mcfg: dict) -> None:
+        """Run periodic battlefield challenge hazards (Meteors, Sky Lightning, Tectonic Quakes, Acid Rain)."""
+        meteor_iv = float(mcfg.get("meteor_interval", 0.0))
+        light_iv = float(mcfg.get("lightning_interval", 0.0))
+        quake_iv = float(mcfg.get("quake_interval", 0.0))
+        iv = meteor_iv or light_iv or quake_iv
+        if iv > 0.0:
+            self._challenge_hazard_timer -= dt
+            if self._challenge_hazard_timer <= 0.0:
+                self._challenge_hazard_timer = iv
+                live_b = [b for b in self.blocks if b.alive]
+                live_p = [p for p in self.pigs if p.alive]
+                if meteor_iv > 0.0 and (live_b or live_p):
+                    tgt = random.choice(live_b if live_b else live_p)
+                    tx = float(tgt.body.position.x) + random.uniform(-65.0, 65.0)
+                    tx = max(920.0, min(float(WORLD_WIDTH) - 120.0, tx))
+                    proj = SpecialProjectile(self.space, tx - 140.0, 26.0, 220.0, 460.0, kind="solar_meteor")
+                    self.projectiles.append(proj)
+                    self.particles.spawn_ring(tx, 58.0, 56.0, (255, 134, 48), duration=0.35, width=4, fill_alpha=52)
+                if light_iv > 0.0 and (live_b or live_p):
+                    cands = sorted(live_b, key=lambda b: float(b.body.position.y))[:6] if live_b else live_p[:4]
+                    tgt = random.choice(cands)
+                    tx, ty = float(tgt.body.position.x), float(tgt.body.position.y)
+                    self.particles.spawn_lightning(tx + random.uniform(-45.0, 45.0), 0.0, tx, ty, color=(255, 246, 118), duration=0.30, width=4)
+                    self.particles.spawn_ring(tx, ty, 78.0, (255, 244, 118), duration=0.28, width=4, fill_alpha=58)
+                    self.particles.add_shake(7.0)
+                    self.sounds.play("lightning", volume=0.58, cooldown=0.15)
+                    if isinstance(tgt, Block):
+                        if tgt.take_damage(110.0 * self.bird_damage_scale):
+                            self._destroy_block(tgt)
+                    elif isinstance(tgt, Pig) and not self.is_pig_inside_wall(tgt):
+                        if tgt.take_damage(85.0):
+                            self._destroy_pig(tgt)
+                if quake_iv > 0.0 and live_b:
+                    self.particles.add_shake(11.0)
+                    self.sounds.play("rock_impact", volume=0.62, cooldown=0.2)
+                    q_dir = random.choice((-1.0, 1.0))
+                    for blk in live_b:
+                        if blk.body.body_type == pymunk.Body.DYNAMIC and blk.material != "tnt":
+                            blk.body.apply_impulse_at_world_point(
+                                (q_dir * random.uniform(35.0, 95.0) * blk.body.mass, -random.uniform(25.0, 70.0) * blk.body.mass),
+                                blk.body.position,
+                            )
+
+        if mcfg.get("acid_rain", False) and self.blocks:
+            self._challenge_acid_timer -= dt
+            if self._challenge_acid_timer <= 0.0:
+                self._challenge_acid_timer = 0.85
+                top_b = sorted([b for b in self.blocks if b.alive and b.material != "tnt"], key=lambda b: float(b.body.position.y))[:3]
+                for blk in top_b:
+                    bx, by = float(blk.body.position.x), float(blk.body.position.y)
+                    self.particles.spawn_feathers(bx, by - blk.height * 0.4, (132, 255, 68), count=2)
+                    if blk.take_damage(26.0 * self.bird_damage_scale):
+                        self._destroy_block(blk)
+
+    def _draw_challenge_ambient_vfx(self, canvas: pygame.Surface) -> None:
+        """Ultra-fast 60-FPS-safe ambient visual indicator for all 50 Battlefield Challenges!"""
+        mcfg = getattr(self, "_challenge_cfg", {}) or {}
+        style = str(mcfg.get("vfx_style", "none"))
+        if style == "none":
+            return
+        t = self.anim_time
+        w_base = float(mcfg.get("wind_accel", 0.0))
+        g_amp = float(mcfg.get("wind_gust_amp", 0.0))
+        w_eff = w_base + (math.sin(t * float(mcfg.get("wind_gust_freq", 1.2))) * g_amp if g_amp > 0.0 else 0.0)
+
+        if style == "wind" or abs(w_eff) > 25.0:
+            w_dir = 1.0 if w_eff >= 0.0 else -1.0
+            w_col = (146, 232, 255) if w_dir > 0 else (188, 162, 255)
+            w_spd = (360.0 + min(240.0, abs(w_eff))) * w_dir
+            for wi in range(11):
+                wx = int((wi * 147.0 + t * w_spd + wi * 31.0) % (SCREEN_WIDTH + 220)) - 110
+                wy = 128 + (wi * 47) % (GROUND_Y - 170)
+                wlen = 60 + (wi % 3) * 28
+                pygame.draw.line(canvas, w_col, (wx, wy), (wx + int(wlen * w_dir), wy - 2), 2)
+                pygame.draw.line(canvas, (232, 248, 255), (wx + int(14 * w_dir), wy), (wx + int((wlen - 12) * w_dir), wy - 1), 1)
+        elif style == "gravity_down":
+            col = mcfg.get("color", (255, 96, 118))
+            for gi in range(12):
+                gx = 90 + (gi * 109) % (SCREEN_WIDTH - 140)
+                gy = int((t * 280.0 + gi * 73.0) % (GROUND_Y - 120)) + 90
+                pygame.draw.line(canvas, col, (gx, gy), (gx, gy + 28), 2)
+                pygame.draw.polygon(canvas, col, [(gx, gy + 32), (gx - 4, gy + 24), (gx + 4, gy + 24)])
+        elif style == "gravity_up":
+            col = mcfg.get("color", (198, 138, 255))
+            for ui in range(14):
+                ux = 80 + (ui * 97) % (SCREEN_WIDTH - 120)
+                uy = GROUND_Y - 30 - int((t * 145.0 + ui * 58.0) % (GROUND_Y - 130))
+                pygame.draw.circle(canvas, col, (ux + int(math.sin(t * 3.0 + ui) * 8), uy), 3 + (ui % 2))
+                pygame.draw.line(canvas, (242, 232, 255), (ux, uy + 4), (ux, uy + 18), 1)
+        elif style in ("embers", "meteor"):
+            for ei in range(14):
+                ex = int((ei * 103.0 - t * 90.0) % SCREEN_WIDTH)
+                ey = int((t * 135.0 + ei * 61.0) % (GROUND_Y - 40)) + 20
+                ec = (255, 198, 68) if ei % 2 == 0 else (255, 96, 38)
+                pygame.draw.circle(canvas, ec, (ex, ey), 3)
+                if style == "meteor":
+                    pygame.draw.line(canvas, (255, 148, 52), (ex, ey), (ex + 12, ey - 18), 1)
+        elif style == "snow":
+            for si in range(16):
+                sx = int((si * 89.0 + math.sin(t * 2.2 + si) * 28.0 - t * 48.0) % SCREEN_WIDTH)
+                sy = int((t * 88.0 + si * 49.0) % (GROUND_Y - 30)) + 15
+                pygame.draw.circle(canvas, (226, 248, 255), (sx, sy), 2 + (si % 2))
+        elif style == "acid":
+            for ai in range(14):
+                ax = 70 + (ai * 93) % (SCREEN_WIDTH - 100)
+                ay = int((t * 340.0 + ai * 67.0) % (GROUND_Y - 40)) + 20
+                pygame.draw.line(canvas, (132, 255, 68), (ax, ay), (ax - 3, ay + 16), 2)
+        elif style == "void":
+            vx = int(1580.0 - self.cam_x)
+            vy = 290
+            if -240 < vx < SCREEN_WIDTH + 240:
+                pr = 74 + int(math.sin(t * 3.5) * 14)
+                pygame.draw.circle(canvas, (192, 82, 255), (vx, vy), pr, 2)
+                pygame.draw.circle(canvas, (124, 48, 212), (vx, vy), int(pr * 0.65), 1)
+                for vk in range(6):
+                    va = t * 2.2 + vk * (math.tau / 6.0)
+                    pygame.draw.circle(canvas, (232, 168, 255), (vx + int(math.cos(va) * pr), vy + int(math.sin(va) * pr)), 3)
+        elif style == "blood_moon":
+            mx, my = SCREEN_WIDTH - 165, 168
+            pygame.draw.circle(canvas, (148, 18, 36), (mx, my), 42)
+            pygame.draw.circle(canvas, (255, 58, 76), (mx, my), 34, 3)
+            for bi in range(10):
+                bx = (bi * 137) % SCREEN_WIDTH
+                by = GROUND_Y - 12 - int((t * 72.0 + bi * 53.0) % 240)
+                pygame.draw.circle(canvas, (255, 62, 82), (bx, by), 2)
+        elif style in ("gold", "prism", "shield", "lightning", "quake"):
+            col = mcfg.get("color", GOLD)
+            for di in range(12):
+                dx = (di * 113 + int(math.sin(t * 1.8 + di) * 24)) % SCREEN_WIDTH
+                dy = 120 + int((di * 59 + t * 36.0) % (GROUND_Y - 180))
+                pygame.draw.polygon(canvas, col, [(dx, dy - 4), (dx + 4, dy), (dx, dy + 4), (dx - 4, dy)])
 
     def _draw_banners(self, surface: pygame.Surface, cam_x: float) -> None:
         """Render physics-anchored fluttering castle flags (tilting & falling with their roofs)."""
@@ -2650,18 +2917,8 @@ class Game:
 
         dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
         self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
-        # Live animated Cosmic Wind Streaks when a Windstorm Battlefield Modifier is active!
-        w_acc = float(getattr(self.active_level, "wind_accel", 0.0)) if self.active_level is not None else 0.0
-        if abs(w_acc) > 1.0:
-            w_dir = 1.0 if w_acc > 0.0 else -1.0
-            w_col = (146, 232, 255) if w_dir > 0 else (188, 162, 255)
-            w_spd = 420.0 * w_dir
-            for wi in range(11):
-                wx = int((wi * 147.0 + self.anim_time * w_spd + wi * 31.0) % (SCREEN_WIDTH + 220)) - 110
-                wy = 128 + (wi * 47) % (GROUND_Y - 170)
-                wlen = 64 + (wi % 3) * 28
-                pygame.draw.line(canvas, w_col, (wx, wy), (wx + int(wlen * w_dir), wy - 2), 2)
-                pygame.draw.line(canvas, (230, 248, 255), (wx + int(16 * w_dir), wy), (wx + int((wlen - 12) * w_dir), wy - 1), 1)
+        # Live lightweight ambient visual cues for all 50 Battlefield Challenges!
+        self._draw_challenge_ambient_vfx(canvas)
         for dom in self.gojo_domains:
             dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
         for sdom in self.sukuna_domains:
@@ -2739,6 +2996,7 @@ class Game:
         self._active_ui_buttons = []
         if True:
             active_bird, is_airborne = self._get_current_hud_bird()
+            live_tasks = self.get_live_star_task_results(victory=(self.state == "victory"))
             hud_btns = self.ui.draw_hud(
                 self.screen,
                 self.current_level,
@@ -2763,6 +3021,7 @@ class Game:
                 is_fullscreen=self.is_fullscreen,
                 combo_count=self.combo_count,
                 combo_mult=self.combo_mult,
+                star_tasks=live_tasks,
             )
             if self.state == "playing":
                 if self.noelle_picker_open and self.turn_phase == "aiming" and self.slingshot.loaded_bird is not None and self.slingshot.loaded_bird.bird_key == "noelle":
@@ -2781,7 +3040,7 @@ class Game:
                     is_fullscreen=self.is_fullscreen,
                 )
             elif self.state == "victory":
-                stars = self.current_level.compute_stars(self.score)
+                stars = int(getattr(self, "_victory_stars", 1))
                 is_last = self.mode == "campaign" and self.current_level_idx == len(self.levels) - 1
                 self._active_ui_buttons = self.ui.draw_victory_screen(
                     self.screen,
@@ -2799,6 +3058,7 @@ class Game:
                     gold_earned=self.level_gold_earned,
                     emeralds_earned=self.level_emeralds_earned,
                     chest_opened=self.level_chest_opened,
+                    star_tasks=self._victory_task_results or live_tasks,
                 )
             elif self.state == "gameover":
                 self._active_ui_buttons = self.ui.draw_gameover_screen(

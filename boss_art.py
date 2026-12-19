@@ -8,7 +8,121 @@ import pygame
 from constants import GOLD, WHITE, fast_convert_alpha
 
 _BOSS_ART_CACHE: dict[tuple, pygame.Surface] = {}
-_BOSS_ART_CACHE_MAX = 180
+_BOSS_ART_CACHE_MAX = 240
+
+# 10 Awakened Phase-2 Enraged Form Evolutions (1 unique apocalyptic evolution per faction + per-variant shifts!)
+_FACTION_ENRAGE_FORMS: list[dict] = [
+    {
+        "form_name": "MOLTEN FORGE-TITAN",
+        "enrage_style": "molten_forge",
+        "aura": (255, 108, 22),
+        "core": (255, 226, 98),
+        "body": (34, 24, 28),
+        "shade": (16, 10, 14),
+        "snout": (62, 34, 30),
+        "eye": (255, 232, 86),
+        "vein": (255, 132, 34),
+    },
+    {
+        "form_name": "SOLAR CATACLYSM DEMON",
+        "enrage_style": "hellfire_wings",
+        "aura": (255, 42, 18),
+        "core": (255, 214, 62),
+        "body": (24, 10, 14),
+        "shade": (12, 4, 8),
+        "snout": (56, 18, 18),
+        "eye": (255, 238, 104),
+        "vein": (255, 86, 20),
+    },
+    {
+        "form_name": "ABSOLUTE-ZERO WRAITH",
+        "enrage_style": "cryo_seraph",
+        "aura": (42, 226, 255),
+        "core": (224, 252, 255),
+        "body": (18, 36, 58),
+        "shade": (8, 18, 34),
+        "snout": (34, 64, 96),
+        "eye": (172, 252, 255),
+        "vein": (92, 238, 255),
+    },
+    {
+        "form_name": "TOXIC BLIGHT LEVIATHAN",
+        "enrage_style": "plague_spines",
+        "aura": (144, 255, 38),
+        "core": (232, 255, 134),
+        "body": (24, 42, 18),
+        "shade": (10, 22, 10),
+        "snout": (46, 76, 30),
+        "eye": (208, 255, 58),
+        "vein": (132, 255, 48),
+    },
+    {
+        "form_name": "RAIJIN OVERDRIVE GOD",
+        "enrage_style": "storm_raijin",
+        "aura": (126, 188, 255),
+        "core": (255, 236, 92),
+        "body": (22, 26, 48),
+        "shade": (10, 12, 28),
+        "snout": (44, 52, 84),
+        "eye": (255, 238, 84),
+        "vein": (118, 224, 255),
+    },
+    {
+        "form_name": "BLOOD-ECLIPSE PHARAOH",
+        "enrage_style": "eclipse_pharaoh",
+        "aura": (255, 62, 46),
+        "core": (255, 214, 72),
+        "body": (36, 24, 18),
+        "shade": (18, 10, 8),
+        "snout": (68, 44, 26),
+        "eye": (255, 196, 48),
+        "vein": (255, 168, 38),
+    },
+    {
+        "form_name": "ABYSSAL MAELSTROM",
+        "enrage_style": "abyss_kraken",
+        "aura": (24, 236, 224),
+        "core": (255, 62, 104),
+        "body": (14, 34, 44),
+        "shade": (6, 16, 26),
+        "snout": (28, 58, 72),
+        "eye": (255, 68, 112),
+        "vein": (48, 246, 232),
+    },
+    {
+        "form_name": "CRIMSON APOCALYPSE",
+        "enrage_style": "blood_archfiend",
+        "aura": (255, 22, 56),
+        "core": (255, 178, 86),
+        "body": (26, 8, 16),
+        "shade": (12, 4, 8),
+        "snout": (58, 16, 28),
+        "eye": (255, 42, 62),
+        "vein": (255, 48, 74),
+    },
+    {
+        "form_name": "PARADOX TIME-REAPER",
+        "enrage_style": "chrono_shatter",
+        "aura": (96, 178, 255),
+        "core": (255, 226, 108),
+        "body": (22, 24, 54),
+        "shade": (10, 12, 30),
+        "snout": (46, 52, 92),
+        "eye": (255, 232, 112),
+        "vein": (112, 236, 255),
+    },
+    {
+        "form_name": "SINGULARITY HORROR",
+        "enrage_style": "void_singularity",
+        "aura": (208, 46, 255),
+        "core": (255, 92, 198),
+        "body": (18, 8, 36),
+        "shade": (8, 4, 18),
+        "snout": (44, 20, 72),
+        "eye": (255, 76, 192),
+        "vein": (224, 82, 255),
+    },
+]
 
 # 10 Sinister Evil Factions — dark, menacing warlord palettes (NO cute or pastel tones!)
 _FACTIONS: list[dict] = [
@@ -244,6 +358,7 @@ for _idx, (_bname, _mname, _title) in enumerate(_BOSS_ROSTER_100):
     _f_idx = _idx // 10
     _v_idx = _idx % 10
     _fac = _FACTIONS[_f_idx]
+    _efac = _FACTION_ENRAGE_FORMS[_f_idx]
     # Subtle per-variant sinister palette shift so even bosses within a faction look uniquely menacing!
     _shift = [
         (0, 0, 0), (14, -6, -4), (-10, 10, 8), (18, 6, -12), (-14, -8, 16),
@@ -268,6 +383,16 @@ for _idx, (_bname, _mname, _title) in enumerate(_BOSS_ROSTER_100):
             "snout_color": _tint(_fac["snout_color"], _shift[0] // 2, _shift[1] // 2, _shift[2] // 2),
             "outline": _fac["outline"],
             "eye_color": _tint(_fac["eye_color"], _shift[0], _shift[1] // 2, _shift[2] // 2),
+            # Awakened Phase 2 Enraged Form Metadata & Unique Palette!
+            "enrage_form_name": _efac["form_name"],
+            "enrage_style": _efac["enrage_style"],
+            "enrage_aura": _tint(_efac["aura"], _shift[0] // 2, _shift[1] // 2, _shift[2] // 2),
+            "enrage_core": _tint(_efac["core"], _shift[1] // 2, _shift[2] // 3, _shift[0] // 3),
+            "enrage_body": _tint(_efac["body"], _shift[0] // 3, _shift[1] // 3, _shift[2] // 3),
+            "enrage_shade": _tint(_efac["shade"], _shift[0] // 4, _shift[1] // 4, _shift[2] // 4),
+            "enrage_snout": _tint(_efac["snout"], _shift[0] // 3, _shift[1] // 3, _shift[2] // 3),
+            "enrage_eye": _tint(_efac["eye"], _shift[0] // 3, _shift[1] // 3, _shift[2] // 3),
+            "enrage_vein": _tint(_efac["vein"], _shift[0] // 2, _shift[1] // 2, _shift[2] // 2),
         }
     )
 
@@ -379,6 +504,339 @@ def _draw_curved_horn(
     pygame.draw.polygon(img, edge, poly, 2)
 
 
+def _draw_enraged_back_evolution(
+    img: pygame.Surface,
+    mid: int,
+    r: int,
+    sc: float,
+    style: str,
+    aura: tuple[int, int, int],
+    core: tuple[int, int, int],
+    shade: tuple[int, int, int],
+    anim_phase: float,
+) -> None:
+    """Brand-new Phase-2 Awakened Apocalyptic Back Transformation (10 unique faction evolutions + orbiting shards)."""
+    wf = math.sin(anim_phase * 7.2) * 10.0 * sc
+    # Dark eclipse shadow-fire halo + 6 orbiting shattered energy relic shards behind EVERY enraged boss!
+    pygame.draw.circle(img, (10, 4, 14, 152), (mid, mid), int(r * 1.48))
+    pygame.draw.circle(img, (*aura, 185), (mid, mid), int(r * 1.48), max(2, int(4.0 * sc)))
+    pygame.draw.circle(img, (*core, 210), (mid, mid), int(r * 1.32), max(1, int(2.2 * sc)))
+    for k in range(6):
+        sa = anim_phase * 2.4 + k * (math.tau / 6.0)
+        sx = mid + math.cos(sa) * (r * 1.88)
+        sy = mid + math.sin(sa) * (r * 1.54)
+        sh = [
+            (sx, sy - int(13 * sc)),
+            (sx + int(7 * sc), sy),
+            (sx, sy + int(13 * sc)),
+            (sx - int(7 * sc), sy),
+        ]
+        pygame.draw.polygon(img, (18, 8, 22), sh)
+        pygame.draw.polygon(img, aura, sh, max(2, int(2.4 * sc)))
+        pygame.draw.circle(img, core, (int(sx), int(sy)), max(2, int(3.4 * sc)))
+
+    if style == "molten_forge":  # Superheated Molten Forge-Wings + Blazing Furnace Stacks + Chains
+        for sd in (-1, 1):
+            # Twin blazing smokestack furnaces behind shoulders
+            st_pts = [
+                (mid + sd * int(r * 0.56), mid - int(r * 0.52)),
+                (mid + sd * int(r * 1.12), mid - int(r * 1.54)),
+                (mid + sd * int(r * 1.38), mid - int(r * 1.42)),
+                (mid + sd * int(r * 0.88), mid - int(r * 0.24)),
+            ]
+            pygame.draw.polygon(img, (26, 22, 30), st_pts)
+            pygame.draw.polygon(img, aura, st_pts, max(2, int(2.6 * sc)))
+            # Roaring furnace flame jet erupting out of stack
+            fl = [
+                (mid + sd * int(r * 1.12), mid - int(r * 1.50)),
+                (mid + sd * int(r * 1.46), mid - int(r * 2.08) + wf * 0.6),
+                (mid + sd * int(r * 1.40), mid - int(r * 1.42)),
+            ]
+            pygame.draw.polygon(img, aura, fl)
+            pygame.draw.polygon(img, core, [(fl[0][0], fl[0][1]), (mid + sd * int(r * 1.36), mid - int(r * 1.82) + wf * 0.4), fl[2]])
+            # Heavy jagged superheated iron blade-wings
+            for wi, (wy_a, wy_b, wx_e) in enumerate(((-0.22, 0.14, 2.08), (0.14, 0.52, 1.86))):
+                bw = [
+                    (mid + sd * int(r * 0.72), mid + int(r * wy_a)),
+                    (mid + sd * int(r * wx_e), mid + int(r * (wy_a - 0.16)) + wf * (0.6 - wi * 0.2)),
+                    (mid + sd * int(r * (wx_e - 0.26)), mid + int(r * wy_b) + wf * 0.3),
+                    (mid + sd * int(r * 0.72), mid + int(r * (wy_b + 0.08))),
+                ]
+                pygame.draw.polygon(img, (32, 24, 34), bw)
+                pygame.draw.polygon(img, core if wi == 0 else aura, bw, max(2, int(2.8 * sc)))
+    elif style == "hellfire_wings":  # Colossal 6-Plume Hellfire Archdemon Wings
+        for sd in (-1, 1):
+            for wi, (ang_o, ext) in enumerate(((-0.62, 2.18), (-0.12, 2.06), (0.34, 1.78))):
+                a0 = ang_o if sd > 0 else (math.pi - ang_o)
+                tip_x = mid + math.cos(a0) * (r * ext)
+                tip_y = mid + math.sin(a0) * (r * ext) + wf * (0.9 - wi * 0.25)
+                pl = [
+                    (mid + sd * int(r * 0.64), mid + int(r * (-0.28 + wi * 0.26))),
+                    (tip_x, tip_y),
+                    (mid + math.cos(a0 + sd * 0.24) * (r * (ext * 0.72)), mid + math.sin(a0 + sd * 0.24) * (r * (ext * 0.72))),
+                    (mid + sd * int(r * 0.68), mid + int(r * (0.04 + wi * 0.26))),
+                ]
+                pygame.draw.polygon(img, (24, 6, 10), pl)
+                pygame.draw.polygon(img, aura, pl, max(2, int(3.2 * sc)))
+                inner = [(pl[0][0], pl[0][1]), ((pl[0][0] + tip_x * 2) / 3, (pl[0][1] + tip_y * 2) / 3), pl[3]]
+                pygame.draw.polygon(img, core, inner)
+    elif style == "cryo_seraph":  # 6 Shattered Absolute-Zero Glacial Seraph Crystal Wings
+        for sd in (-1, 1):
+            for wi, (wy_o, ext, rot_y) in enumerate(((-0.88, 2.16, -0.42), (-0.20, 2.08, 0.02), (0.42, 1.74, 0.36))):
+                cr_w = [
+                    (mid + sd * int(r * 0.68), mid + int(r * (wy_o * 0.4))),
+                    (mid + sd * int(r * (ext * 0.62)), mid + int(r * (wy_o - 0.14)) + wf * 0.4),
+                    (mid + sd * int(r * ext), mid + int(r * (wy_o + rot_y * 0.3)) + wf * 0.7),
+                    (mid + sd * int(r * (ext * 0.56)), mid + int(r * (wy_o + 0.36))),
+                ]
+                pygame.draw.polygon(img, (18, 62, 104, 224), cr_w)
+                pygame.draw.polygon(img, core, cr_w, max(2, int(2.6 * sc)))
+                pygame.draw.line(img, WHITE, cr_w[0], cr_w[2], max(1, int(2.0 * sc)))
+    elif style == "plague_spines":  # Mutated Bio-Toxin Spine Wings + Glowing Venom Sacs
+        for sd in (-1, 1):
+            for ri in range(4):
+                ry_s = mid - int(r * 0.54) + ri * int(r * 0.34)
+                _draw_curved_horn(
+                    img,
+                    mid + sd * int(r * 0.68), ry_s,
+                    mid + sd * int(r * 1.66), ry_s - int(r * 0.24) + wf * 0.35,
+                    mid + sd * int(r * 2.04), ry_s - int(r * 0.72) + wf * 0.65,
+                    max(4.5, 11.5 * sc), (22, 46, 18), aura, segs=7,
+                )
+                # Pulsing toxic venom sac nestled along spine
+                sac_x = mid + sd * int(r * (1.28 + (ri % 2) * 0.16))
+                sac_y = ry_s - int(r * 0.06)
+                pygame.draw.circle(img, (18, 34, 14), (sac_x, sac_y), max(5, int(11 * sc)))
+                pygame.draw.circle(img, aura, (sac_x, sac_y), max(4, int(8.5 * sc)))
+                pygame.draw.circle(img, core, (sac_x - int(2 * sc), sac_y - int(2 * sc)), max(2, int(3.5 * sc)))
+    elif style == "storm_raijin":  # Overcharged Raijin Thunder-Wheel + Twin Lightning Wings
+        wheel_r = int(r * 1.64)
+        pygame.draw.circle(img, core, (mid, mid - int(r * 0.10)), wheel_r, max(3, int(4.5 * sc)))
+        for k in range(8):
+            da = anim_phase * 2.2 + k * (math.tau / 8.0)
+            dx = mid + math.cos(da) * wheel_r
+            dy = mid - int(r * 0.10) + math.sin(da) * wheel_r
+            dr = max(6, int(13 * sc))
+            pygame.draw.circle(img, (18, 12, 32), (int(dx), int(dy)), dr + 2)
+            pygame.draw.circle(img, aura, (int(dx), int(dy)), dr)
+            pygame.draw.circle(img, core, (int(dx), int(dy)), max(3, int(dr * 0.56)))
+            # Crackling bolt from drum to boss body
+            pygame.draw.line(img, core, (mid + math.cos(da) * r, mid + math.sin(da) * r), (dx, dy), max(2, int(2.4 * sc)))
+        for sd in (-1, 1):
+            lw = [
+                (mid + sd * int(r * 0.76), mid - int(r * 0.12)),
+                (mid + sd * int(r * 1.56), mid - int(r * 0.94) + wf),
+                (mid + sd * int(r * 1.38), mid - int(r * 0.18)),
+                (mid + sd * int(r * 2.12), mid - int(r * 0.36) + wf * 0.6),
+                (mid + sd * int(r * 1.24), mid + int(r * 0.34)),
+            ]
+            pygame.draw.polygon(img, (*aura, 210), lw)
+            pygame.draw.polygon(img, core, lw, max(2, int(2.6 * sc)))
+    elif style == "eclipse_pharaoh":  # Blazing Blood-Sun Eclipse Disc + Golden Scarab Wings
+        # Colossal blood-eclipse solar disc behind head
+        sun_y = mid - int(r * 0.42)
+        pygame.draw.circle(img, (*aura, 210), (mid, sun_y), int(r * 1.38))
+        pygame.draw.circle(img, (14, 4, 10), (mid, sun_y), int(r * 1.16))
+        pygame.draw.circle(img, core, (mid, sun_y), int(r * 1.38), max(2, int(3.8 * sc)))
+        for sd in (-1, 1):
+            # Layered Egyptian solar-scarab blade wings
+            for layer_i, (span_x, drop_y) in enumerate(((2.14, -0.56), (1.92, -0.06), (1.58, 0.40))):
+                sw = [
+                    (mid + sd * int(r * 0.64), mid + int(r * (-0.20 + layer_i * 0.22))),
+                    (mid + sd * int(r * span_x), mid + int(r * drop_y) + wf * (0.7 - layer_i * 0.2)),
+                    (mid + sd * int(r * (span_x - 0.36)), mid + int(r * (drop_y + 0.34))),
+                    (mid + sd * int(r * 0.66), mid + int(r * (0.06 + layer_i * 0.22))),
+                ]
+                pygame.draw.polygon(img, (36, 16, 14) if layer_i % 2 == 0 else (72, 22, 18), sw)
+                pygame.draw.polygon(img, core, sw, max(2, int(2.4 * sc)))
+    elif style == "abyss_kraken":  # 8 Spiked Bioluminescent Kraken Tentacle-Wings + Maelstrom Swirl
+        for sd in (-1, 1):
+            for ti in range(4):
+                pts_t = []
+                base_a = (-0.52 + ti * 0.42) if sd > 0 else (math.pi + 0.52 - ti * 0.42)
+                for k in range(9):
+                    f = k / 8.0
+                    a_t = base_a + math.sin(anim_phase * 6.0 + ti * 1.3 + f * 3.8) * 0.40 * sd
+                    rad_t = r * (0.82 + f * 1.32)
+                    pts_t.append((mid + math.cos(a_t) * rad_t, mid + math.sin(a_t) * rad_t))
+                pygame.draw.lines(img, (10, 22, 32), False, pts_t, max(6, int(14 * sc)))
+                pygame.draw.lines(img, aura, False, pts_t, max(3, int(6 * sc)))
+                # Glowing bioluminescent suction-orbs along tentacles!
+                for k in (3, 5, 7):
+                    pygame.draw.circle(img, core, (int(pts_t[k][0]), int(pts_t[k][1])), max(2, int(4.2 * sc)))
+    elif style == "blood_archfiend":  # Colossal Torn Demon-Dragon Bone Wings + Crimson Sigil
+        for sd in (-1, 1):
+            wing = [
+                (mid + sd * int(r * 0.56), mid - int(r * 0.16)),
+                (mid + sd * int(r * 1.48), mid - int(r * 1.38) + wf),
+                (mid + sd * int(r * 2.18), mid - int(r * 0.88) + wf * 1.1),
+                (mid + sd * int(r * 1.72), mid - int(r * 0.10) + wf * 0.5),
+                (mid + sd * int(r * 2.02), mid + int(r * 0.42) + wf * 0.3),
+                (mid + sd * int(r * 1.28), mid + int(r * 0.36)),
+                (mid + sd * int(r * 0.72), mid + int(r * 0.64)),
+            ]
+            pygame.draw.polygon(img, (28, 4, 12), wing)
+            pygame.draw.polygon(img, aura, wing, max(3, int(3.8 * sc)))
+            # Glowing demonic bone ribs inside membrane
+            for tx_w, ty_w in ((1.48, -1.38), (2.14, -0.86), (1.96, 0.38)):
+                pygame.draw.line(
+                    img, core,
+                    (mid + sd * int(r * 0.64), mid - int(r * 0.08)),
+                    (mid + sd * int(r * tx_w), mid + int(r * ty_w) + wf * 0.7),
+                    max(2, int(2.6 * sc)),
+                )
+    elif style == "chrono_shatter":  # Shattered Paradox Clockwork Gear-Wings + Pendulum Scythes
+        # Giant fractured zodiac clock gear behind boss
+        gear_pts = []
+        for k in range(32):
+            a = anim_phase * 2.2 + k * (math.tau / 32.0)
+            rad = r * (1.84 if k % 2 == 0 else 1.46)
+            gear_pts.append((mid + math.cos(a) * rad, mid + math.sin(a) * rad))
+        pygame.draw.polygon(img, (20, 22, 46, 215), gear_pts)
+        pygame.draw.polygon(img, core, gear_pts, max(2, int(2.8 * sc)))
+        # Twin sweeping glowing chrono clock-hand scythes
+        for sd, hand_a in ((-1, -2.55 + anim_phase * 1.5), (1, -0.58 - anim_phase * 1.5)):
+            hx = mid + math.cos(hand_a) * (r * 2.15)
+            hy = mid + math.sin(hand_a) * (r * 2.15)
+            pygame.draw.line(img, aura, (mid, mid), (hx, hy), max(4, int(7.5 * sc)))
+            pygame.draw.line(img, core, (mid, mid), (hx, hy), max(2, int(3.0 * sc)))
+    else:  # void_singularity: 4 Orbiting Black-Hole Reality Wings + Floating Eldritch Eyes
+        for sd in (-1, 1):
+            for wi, (wy_o, rx_w) in enumerate(((-0.72, 2.08), (0.34, 1.88))):
+                vw = [
+                    (mid + sd * int(r * 0.66), mid + int(r * (wy_o * 0.35))),
+                    (mid + sd * int(r * rx_w), mid + int(r * wy_o) + wf * (0.8 - wi * 0.3)),
+                    (mid + sd * int(r * (rx_w - 0.38)), mid + int(r * (wy_o + 0.42))),
+                    (mid + sd * int(r * 0.68), mid + int(r * (wy_o * 0.35 + 0.28))),
+                ]
+                pygame.draw.polygon(img, (12, 4, 24), vw)
+                pygame.draw.polygon(img, aura, vw, max(2, int(3.2 * sc)))
+                # Glowing Eldritch Eye open on each void wing!
+                ex_w = mid + sd * int(r * (rx_w * 0.74))
+                ey_w = mid + int(r * (wy_o + 0.10)) + int(wf * 0.4)
+                pygame.draw.ellipse(img, core, (ex_w - int(11 * sc), ey_w - int(6 * sc), int(22 * sc), int(12 * sc)))
+                pygame.draw.ellipse(img, (12, 4, 20), (ex_w - int(3 * sc), ey_w - int(5 * sc), int(6 * sc), int(10 * sc)))
+
+
+def _draw_enraged_head_evolution(
+    img: pygame.Surface,
+    mid: int,
+    r: int,
+    sc: float,
+    style: str,
+    aura: tuple[int, int, int],
+    core: tuple[int, int, int],
+    outline: tuple[int, int, int],
+    anim_phase: float,
+) -> None:
+    """Brand-new Phase-2 Awakened Dread Crown / 4-Horn Metamorphosis / Relic Halo for ALL enraged bosses!"""
+    top_y = mid - r
+    # Floating blazing awakened boss halo behind horns
+    halo_rx = int(r * 0.92)
+    halo_ry = max(6, int(r * 0.22))
+    halo_y = top_y - int(r * 0.56)
+    pygame.draw.ellipse(img, (*aura, 210), (mid - halo_rx, halo_y - halo_ry, halo_rx * 2, halo_ry * 2), max(3, int(4.4 * sc)))
+    pygame.draw.ellipse(img, (*core, 236), (mid - int(halo_rx * 0.84), halo_y - int(halo_ry * 0.72), int(halo_rx * 1.68), int(halo_ry * 1.44)), max(1, int(2.2 * sc)))
+
+    if style in ("hellfire_wings", "blood_archfiend"):
+        # 4 Colossal Swept Apocalypse Archdemon Horns + Central Flame Crest!
+        for sd in (-1, 1):
+            # Outer gigantic swept demon horn
+            _draw_curved_horn(
+                img,
+                mid + sd * int(r * 0.46), top_y + int(r * 0.24),
+                mid + sd * int(r * 1.44), top_y - int(r * 0.16),
+                mid + sd * int(r * 1.24), top_y - int(r * 1.18),
+                max(5.5, 16.0 * sc), (18, 6, 12), aura, segs=9,
+            )
+            # Inner sharp crown horn
+            _draw_curved_horn(
+                img,
+                mid + sd * int(r * 0.20), top_y + int(r * 0.08),
+                mid + sd * int(r * 0.62), top_y - int(r * 0.42),
+                mid + sd * int(r * 0.42), top_y - int(r * 0.92),
+                max(4.0, 10.5 * sc), aura, core, segs=7,
+            )
+        # Burning center spire
+        sp = [(mid, top_y - int(r * 0.86)), (mid - int(15 * sc), top_y + int(r * 0.10)), (mid + int(15 * sc), top_y + int(r * 0.10))]
+        pygame.draw.polygon(img, aura, sp)
+        pygame.draw.polygon(img, core, [(mid, top_y - int(r * 0.66)), (mid - int(7 * sc), top_y + int(r * 0.04)), (mid + int(7 * sc), top_y + int(r * 0.04))])
+    elif style in ("cryo_seraph", "chrono_shatter", "void_singularity"):
+        # 7-Spire Shattered Cosmic/Glacial Overlord Crown + Levitating Eye-Star Core!
+        cr = [
+            (mid - int(r * 0.82), top_y + int(r * 0.22)),
+            (mid - int(r * 1.08), top_y - int(r * 0.66)),
+            (mid - int(r * 0.54), top_y - int(r * 0.10)),
+            (mid - int(r * 0.38), top_y - int(r * 0.94)),
+            (mid - int(r * 0.14), top_y - int(r * 0.18)),
+            (mid, top_y - int(r * 1.14)),
+            (mid + int(r * 0.14), top_y - int(r * 0.18)),
+            (mid + int(r * 0.38), top_y - int(r * 0.94)),
+            (mid + int(r * 0.54), top_y - int(r * 0.10)),
+            (mid + int(r * 1.08), top_y - int(r * 0.66)),
+            (mid + int(r * 0.82), top_y + int(r * 0.22)),
+        ]
+        pygame.draw.polygon(img, (16, 12, 34), cr)
+        pygame.draw.polygon(img, aura, cr, max(2, int(3.4 * sc)))
+        # Floating awakened relic orb in center of crown
+        oy = top_y - int(r * 0.48) + int(math.sin(anim_phase * 7.0) * 3.5 * sc)
+        pygame.draw.circle(img, aura, (mid, oy), max(6, int(14 * sc)))
+        pygame.draw.circle(img, (12, 4, 22), (mid, oy), max(4, int(8 * sc)))
+        pygame.draw.circle(img, core, (mid, oy), max(2, int(4.5 * sc)))
+    elif style in ("molten_forge", "storm_raijin"):
+        # Awakened Dread-Warlord Armored Horn-Helm + Blazing Crescent & Horn-Spikes!
+        helm = [
+            (mid - int(r * 1.06), mid - int(r * 0.22)),
+            (mid - int(r * 0.84), top_y - int(r * 0.14)),
+            (mid, top_y - int(r * 0.34)),
+            (mid + int(r * 0.84), top_y - int(r * 0.14)),
+            (mid + int(r * 1.06), mid - int(r * 0.22)),
+            (mid + int(r * 0.72), mid - int(r * 0.38)),
+            (mid - int(r * 0.72), mid - int(r * 0.38)),
+        ]
+        pygame.draw.polygon(img, (24, 20, 32), helm)
+        pygame.draw.polygon(img, core, helm, max(2, int(2.8 * sc)))
+        for sd in (-1, 1):
+            _draw_curved_horn(
+                img,
+                mid + sd * int(r * 0.42), top_y + int(r * 0.08),
+                mid + sd * int(r * 1.28), top_y - int(r * 0.30),
+                mid + sd * int(r * 1.18), top_y - int(r * 1.08),
+                max(5.0, 14.5 * sc), (34, 26, 38), core, segs=8,
+            )
+        # Blazing crescent blade crest
+        cres = [
+            (mid, top_y - int(r * 0.12)), (mid - int(r * 0.88), top_y - int(r * 0.92)),
+            (mid - int(r * 0.26), top_y - int(r * 0.36)), (mid, top_y - int(r * 0.88)),
+            (mid + int(r * 0.26), top_y - int(r * 0.36)), (mid + int(r * 0.88), top_y - int(r * 0.92)),
+        ]
+        pygame.draw.polygon(img, core, cres)
+        pygame.draw.polygon(img, outline, cres, 2)
+    else:  # plague_spines, eclipse_pharaoh, abyss_kraken: Mutated Bone-Serpent / Trident Dread-Crown!
+        for sd in (-1, 1):
+            _draw_curved_horn(
+                img,
+                mid + sd * int(r * 0.44), top_y + int(r * 0.18),
+                mid + sd * int(r * 1.32), top_y - int(r * 0.34),
+                mid + sd * int(r * 1.06), top_y - int(r * 1.08),
+                max(5.0, 14.0 * sc), (26, 18, 22), aura, segs=8,
+            )
+        # Central dread-trident / bone-skull diadem
+        tr = [
+            (mid - int(r * 0.56), top_y + int(r * 0.12)),
+            (mid - int(r * 0.64), top_y - int(r * 0.68)),
+            (mid - int(r * 0.24), top_y - int(r * 0.18)),
+            (mid, top_y - int(r * 1.04)),
+            (mid + int(r * 0.24), top_y - int(r * 0.18)),
+            (mid + int(r * 0.64), top_y - int(r * 0.68)),
+            (mid + int(r * 0.56), top_y + int(r * 0.12)),
+        ]
+        pygame.draw.polygon(img, aura, tr)
+        pygame.draw.polygon(img, outline, tr, 2)
+        pygame.draw.circle(img, core, (mid, top_y - int(r * 0.22)), max(5, int(10 * sc)))
+        pygame.draw.circle(img, (16, 6, 14), (mid, top_y - int(r * 0.22)), max(2, int(4.5 * sc)))
+
+
 def _render_boss_base_surface(
     cfg: dict,
     bid: int,
@@ -394,39 +852,51 @@ def _render_boss_base_surface(
     enraged: bool = False,
 ) -> pygame.Surface:
     sc = r / 58.0
-    canvas_sz = int(r * 4.8) + 28
+    canvas_sz = int(r * (5.3 if enraged else 4.8)) + 32
     mid = canvas_sz // 2
     img = pygame.Surface((canvas_sz, canvas_sz), pygame.SRCALPHA)
 
-    aura = (255, 28, 48) if enraged else cfg["aura_color"]
-    accent = cfg["accent_color"]
-    body = cfg["body_color"]
-    shade = cfg["body_shade"]
-    snout = cfg["snout_color"]
-    outline = cfg["outline"]
-    eye_col = (255, 24, 38) if enraged else cfg["eye_color"]
+    aura = cfg["enrage_aura"] if enraged else cfg["aura_color"]
+    accent = cfg["enrage_core"] if enraged else cfg["accent_color"]
+    body = cfg["enrage_body"] if enraged else cfg["body_color"]
+    shade = cfg["enrage_shade"] if enraged else cfg["body_shade"]
+    snout = cfg["enrage_snout"] if enraged else cfg["snout_color"]
+    outline = (10, 4, 12) if enraged else cfg["outline"]
+    eye_col = cfg["enrage_eye"] if enraged else cfg["eye_color"]
+    vein_col = cfg["enrage_vein"] if enraged else aura
+    enrage_style = str(cfg.get("enrage_style", "blood_archfiend"))
     back_style = int(cfg["back_style"])
     head_style = int(cfg["head_style"])
     face_style = int(cfg["face_style"])
     pulse = 0.88 + 0.14 * math.sin(anim_phase * (7.5 if enraged else 4.5))
 
-    # 1. SINISTER EVIL BACKDROP AURA & ENRAGE FLAME RING
+    # 1. SINISTER EVIL BACKDROP AURA & PHASE-2 AWAKENED FLAME-STORM RING
     if not knocked_out:
-        a_rad = int(r * (1.84 if enraged else (1.72 if not is_miniboss else 1.48)) * pulse)
-        pygame.draw.circle(img, (*aura, int((68 if enraged else 46) * pulse)), (mid, mid), a_rad)
-        pygame.draw.circle(img, (16, 6, 20, 96), (mid, mid), int(r * 1.38))
-        pygame.draw.circle(img, (*aura, int((155 if enraged else 98) * pulse)), (mid, mid), int(r * 1.28), max(2, int(3.4 * sc)))
+        a_rad = int(r * (2.08 if enraged else (1.72 if not is_miniboss else 1.48)) * pulse)
+        pygame.draw.circle(img, (*aura, int((76 if enraged else 46) * pulse)), (mid, mid), a_rad)
+        pygame.draw.circle(img, (16, 6, 20, 112 if enraged else 96), (mid, mid), int(r * (1.50 if enraged else 1.38)))
+        pygame.draw.circle(img, (*aura, int((175 if enraged else 98) * pulse)), (mid, mid), int(r * 1.28), max(2, int(3.4 * sc)))
         if enraged:
-            # Jagged crimson-black rage lightning spikes around enraged boss!
-            for ek in range(12):
-                ea = anim_phase * 2.8 + ek * (math.tau / 12.0)
-                p0 = (mid + math.cos(ea) * (r * 1.15), mid + math.sin(ea) * (r * 1.15))
-                p1 = (mid + math.cos(ea + 0.10) * (r * 1.56), mid + math.sin(ea + 0.10) * (r * 1.56))
-                p2 = (mid + math.cos(ea - 0.06) * (r * 1.88), mid + math.sin(ea - 0.06) * (r * 1.88))
-                pygame.draw.lines(img, (255, 42, 62), False, [p0, p1, p2], max(2, int(3.2 * sc)))
+            # Rising serrated apocalyptic energy flame-tongues + crackling overdrive lightning arcs!
+            for fk in range(14):
+                fa = anim_phase * 2.4 + fk * (math.tau / 14.0)
+                fl_ext = r * (1.72 + 0.24 * math.sin(anim_phase * 9.0 + fk * 1.4))
+                fp = [
+                    (mid + math.cos(fa - 0.14) * (r * 1.18), mid + math.sin(fa - 0.14) * (r * 1.18)),
+                    (mid + math.cos(fa) * fl_ext, mid + math.sin(fa) * fl_ext),
+                    (mid + math.cos(fa + 0.14) * (r * 1.18), mid + math.sin(fa + 0.14) * (r * 1.18)),
+                ]
+                pygame.draw.polygon(img, (*aura, 178), fp)
+                if fk % 2 == 0:
+                    p0 = (mid + math.cos(fa) * (r * 1.15), mid + math.sin(fa) * (r * 1.15))
+                    p1 = (mid + math.cos(fa + 0.12) * (r * 1.64), mid + math.sin(fa + 0.12) * (r * 1.64))
+                    p2 = (mid + math.cos(fa - 0.08) * (r * 2.08), mid + math.sin(fa - 0.08) * (r * 2.08))
+                    pygame.draw.lines(img, accent, False, [p0, p1, p2], max(2, int(3.0 * sc)))
 
-    # 2. 10 DISTINCT EVIL BACK SILHOUETTES (Behind Body!)
-    if back_style == 0:  # Spiked Dreadnought Iron Pauldrons + Razor Blades
+    # 2. BACK SILHOUETTE — BRAND-NEW PHASE-2 AWAKENED EVOLUTION WHEN ENRAGED!
+    if enraged:
+        _draw_enraged_back_evolution(img, mid, r, sc, enrage_style, aura, accent, shade, anim_phase)
+    elif back_style == 0:  # Spiked Dreadnought Iron Pauldrons + Razor Blades
         for sd in (-1, 1):
             p_pts = [
                 (mid + sd * int(r * 0.72), mid - int(r * 0.24)),
@@ -565,9 +1035,37 @@ def _render_boss_base_surface(
     pygame.draw.circle(img, shade, (mid - 1, mid - 1), int(r * 0.95))
     pygame.draw.circle(img, body, (mid - int(r * 0.06), mid - int(r * 0.08)), int(r * 0.88))
     # Harsh metallic top rim instead of cute pastel gloss
-    hi = (min(255, body[0] + 42), min(255, body[1] + 42), min(255, body[2] + 42))
-    pygame.draw.arc(img, (*hi, 172), (mid - r + 4, mid - r + 4, (r - 4) * 2, (r - 4) * 2), 0.45, 2.45, max(2, int(3.2 * sc)))
-    pygame.draw.circle(img, outline, (mid, mid), r, max(2, int(3.4 * sc)))
+    hi = aura if enraged else (min(255, body[0] + 42), min(255, body[1] + 42), min(255, body[2] + 42))
+    pygame.draw.arc(img, (*hi, 215 if enraged else 172), (mid - r + 4, mid - r + 4, (r - 4) * 2, (r - 4) * 2), 0.45, 2.45, max(2, int((4.2 if enraged else 3.2) * sc)))
+    pygame.draw.circle(img, aura if enraged else outline, (mid, mid), r, max(2, int((4.2 if enraged else 3.4) * sc)))
+
+    # 3b. ENRAGED PHASE-2 CRACKED ENERGY FISSURES & FRACTURED ARMOR PLATES ACROSS BODY!
+    if enraged:
+        for sd in (-1, 1):
+            # Branching glowing lava/abyssal skin fissures radiating from eyes & cheeks to body rim!
+            crack_a = [
+                (mid + sd * int(r * 0.90), mid - int(r * 0.28)),
+                (mid + sd * int(r * 0.64), mid - int(r * 0.04)),
+                (mid + sd * int(r * 0.78), mid + int(r * 0.24)),
+                (mid + sd * int(r * 0.46), mid + int(r * 0.48)),
+            ]
+            crack_b = [
+                (mid + sd * int(r * 0.64), mid - int(r * 0.04)),
+                (mid + sd * int(r * 0.32), mid - int(r * 0.34)),
+                (mid + sd * int(r * 0.16), mid - int(r * 0.72)),
+            ]
+            for c_pts in (crack_a, crack_b):
+                pygame.draw.lines(img, vein_col, False, c_pts, max(3, int(5.4 * sc)))
+                pygame.draw.lines(img, accent, False, c_pts, max(1, int(2.2 * sc)))
+            # Jagged cheek-armor war-plates glowing at rim!
+            chk_pl = [
+                (mid + sd * int(r * 0.96), mid + int(r * 0.16)),
+                (mid + sd * int(r * 0.62), mid + int(r * 0.34)),
+                (mid + sd * int(r * 0.74), mid + int(r * 0.68)),
+                (mid + sd * int(r * 0.92), mid + int(r * 0.52)),
+            ]
+            pygame.draw.polygon(img, (22, 12, 24), chk_pl)
+            pygame.draw.polygon(img, vein_col, chk_pl, max(2, int(2.2 * sc)))
 
     # 4. 10 SINISTER FACIAL / BATTLE-SCAR / CORRUPTION MARKINGS
     if face_style in (0, 7):  # Deep jagged battle scar + iron stitches across eye & cheek
@@ -609,7 +1107,7 @@ def _render_boss_base_surface(
         pygame.draw.circle(img, (132, 24, 58, 175), (mid - int(r * 0.44), mid + int(r * 0.24)), max(5, int(r * 0.20)))
 
     # 5. MENACING SUNKEN EVIL EYES + SLIT PUPILS + DEEP FURROWED WARLORD BROWS!
-    eye_r = max(5, int(r * 0.22))
+    eye_r = max(5, int(r * (0.25 if enraged else 0.22)))
     eye_y = mid - int(r * 0.09)
     lx, ly = look_offset
     for sd in (-1, 1):
@@ -620,38 +1118,57 @@ def _render_boss_base_surface(
             pygame.draw.line(img, (18, 14, 22), (ex - d_x, eye_y - d_x), (ex + d_x, eye_y + d_x), 3)
             pygame.draw.line(img, (18, 14, 22), (ex - d_x, eye_y + d_x), (ex + d_x, eye_y - d_x), 3)
         else:
+            # Enraged Anime Fiery Eye-Flares sweeping outward past the temples!
+            if enraged:
+                ef_wob = math.sin(anim_phase * 10.0 + sd) * 5.0 * sc
+                flare = [
+                    (ex, eye_y - int(eye_r * 0.85)),
+                    (ex + sd * int(r * 0.92), eye_y - int(r * 0.46) + ef_wob),
+                    (ex + sd * int(r * 0.62), eye_y - int(r * 0.08) + ef_wob * 0.5),
+                    (ex + sd * int(r * 0.82), eye_y + int(r * 0.14) + ef_wob * 0.4),
+                    (ex, eye_y + int(eye_r * 0.72)),
+                ]
+                pygame.draw.polygon(img, (*aura, 210), flare)
+                pygame.draw.polygon(img, (*accent, 232), [flare[0], (ex + sd * int(r * 0.64), eye_y - int(r * 0.28) + ef_wob * 0.6), flare[4]])
             # Sunken black socket + blazing demonic sclera + razor vertical slit pupil!
-            pygame.draw.circle(img, (10, 6, 14), (ex, eye_y), eye_r + int(3.5 * sc))
-            if face_style == 5 and sd == 1:
+            pygame.draw.circle(img, (10, 6, 14), (ex, eye_y), eye_r + int((4.8 if enraged else 3.5) * sc))
+            if face_style == 5 and sd == 1 and not enraged:
                 # Cybernetic glowing red steel eye-implant!
                 pygame.draw.circle(img, (124, 134, 152), (ex, eye_y), eye_r + 2)
                 pygame.draw.circle(img, (255, 28, 44), (ex, eye_y), max(3, int(eye_r * 0.68)))
                 pygame.draw.circle(img, WHITE, (ex, eye_y), max(1, int(eye_r * 0.26)))
             else:
                 pygame.draw.circle(img, eye_col, (ex, eye_y), eye_r)
+                if enraged:
+                    pygame.draw.circle(img, WHITE, (ex, eye_y), max(3, int(eye_r * 0.62)))
+                    pygame.draw.circle(img, eye_col, (ex, eye_y), max(2, int(eye_r * 0.44)))
                 px = int(ex + lx * (eye_r * 0.30))
                 py = int(eye_y + ly * (eye_r * 0.30))
                 # Razor demonic vertical slit pupil!
-                slit_w = max(2, int(eye_r * 0.28))
-                slit_h = max(4, int(eye_r * 1.48))
+                slit_w = max(2, int(eye_r * (0.24 if enraged else 0.28)))
+                slit_h = max(4, int(eye_r * (1.68 if enraged else 1.48)))
                 pygame.draw.ellipse(img, (12, 4, 10), (px - slit_w // 2, py - slit_h // 2, slit_w, slit_h))
                 pygame.draw.circle(img, WHITE, (px - max(1, slit_w // 2), py - max(2, eye_r // 3)), max(1, int(2.2 * sc)))
 
         # Heavy V-shaped demonic furrowed brow ridge casting shadow over eyes!
         brow_poly = [
-            (mid + sd * int(r * 0.74), eye_y - eye_r - int(8 * sc)),
-            (mid + sd * int(r * 0.14), eye_y - int(2 * sc)),
-            (mid + sd * int(r * 0.18), eye_y - int(11 * sc)),
-            (mid + sd * int(r * 0.72), eye_y - eye_r - int(16 * sc)),
+            (mid + sd * int(r * 0.78), eye_y - eye_r - int((11 if enraged else 8) * sc)),
+            (mid + sd * int(r * 0.12), eye_y - int((0 if enraged else 2) * sc)),
+            (mid + sd * int(r * 0.16), eye_y - int((13 if enraged else 11) * sc)),
+            (mid + sd * int(r * 0.76), eye_y - eye_r - int((20 if enraged else 16) * sc)),
         ]
         pygame.draw.polygon(img, outline, brow_poly)
-        pygame.draw.line(img, shade, brow_poly[0], brow_poly[1], max(1, int(2.0 * sc)))
+        pygame.draw.line(img, aura if enraged else shade, brow_poly[0], brow_poly[1], max(2 if enraged else 1, int(2.6 * sc)))
 
-    if face_style == 2:  # Blazing 3rd Demon Eye on Forehead!
+    if enraged or face_style == 2:  # Blazing Awakened 3rd Demon Eye / Dread Brand on Forehead!
         ty = mid - int(r * 0.48)
-        pygame.draw.polygon(img, (12, 4, 14), [(mid, ty - int(11 * sc)), (mid + int(15 * sc), ty), (mid, ty + int(11 * sc)), (mid - int(15 * sc), ty)])
-        pygame.draw.polygon(img, eye_col, [(mid, ty - int(8 * sc)), (mid + int(11 * sc), ty), (mid, ty + int(8 * sc)), (mid - int(11 * sc), ty)])
-        pygame.draw.ellipse(img, (12, 4, 10), (mid - max(1, int(2.2 * sc)), ty - int(6 * sc), max(2, int(4.4 * sc)), int(12 * sc)))
+        ew_3 = int((19 if enraged else 15) * sc)
+        eh_3 = int((13 if enraged else 11) * sc)
+        pygame.draw.polygon(img, (12, 4, 14), [(mid, ty - eh_3), (mid + ew_3, ty), (mid, ty + eh_3), (mid - ew_3, ty)])
+        pygame.draw.polygon(img, eye_col, [(mid, ty - int(eh_3 * 0.74)), (mid + int(ew_3 * 0.76), ty), (mid, ty + int(eh_3 * 0.74)), (mid - int(ew_3 * 0.76), ty)])
+        if enraged:
+            pygame.draw.polygon(img, WHITE, [(mid, ty - int(eh_3 * 0.44)), (mid + int(ew_3 * 0.44), ty), (mid, ty + int(eh_3 * 0.44)), (mid - int(ew_3 * 0.44), ty)])
+        pygame.draw.ellipse(img, (12, 4, 10), (mid - max(1, int(2.4 * sc)), ty - int(7 * sc), max(2, int(4.8 * sc)), int(14 * sc)))
     elif face_style == 8:  # Burning Evil Visor Slit!
         vr = pygame.Rect(mid - int(r * 0.72), eye_y - int(eye_r * 0.52), int(r * 1.44), int(eye_r * 1.04))
         pygame.draw.rect(img, (16, 12, 22), vr, border_radius=4)
@@ -664,38 +1181,60 @@ def _render_boss_base_surface(
     srect = pygame.Rect(mid - sw // 2, mid - sh // 2 + int(r * 0.14), sw, sh)
     pygame.draw.ellipse(img, outline, srect.move(0, 3))
     pygame.draw.ellipse(img, snout, srect)
-    pygame.draw.ellipse(img, outline, srect, max(2, int(2.8 * sc)))
-    # Slanted flared evil nostrils!
+    pygame.draw.ellipse(img, aura if enraged else outline, srect, max(2, int((3.2 if enraged else 2.8) * sc)))
+    # Slanted flared evil nostrils (glowing ember-lit when enraged!)
+    n_col = aura if enraged else (12, 6, 10)
     pygame.draw.ellipse(img, (12, 6, 10), (mid - int(sw * 0.32), srect.centery - int(sh * 0.24), max(4, int(sw * 0.22)), max(5, int(sh * 0.48))))
     pygame.draw.ellipse(img, (12, 6, 10), (mid + int(sw * 0.10), srect.centery - int(sh * 0.22), max(4, int(sw * 0.22)), max(5, int(sh * 0.46))))
+    if enraged:
+        pygame.draw.circle(img, n_col, (mid - int(sw * 0.21), srect.centery), max(2, int(4.0 * sc)))
+        pygame.draw.circle(img, n_col, (mid + int(sw * 0.21), srect.centery), max(2, int(4.0 * sc)))
 
-    # Snarling jagged black-crimson mouth filled with razor teeth + twin huge curved boar tusks!
+    # Snarling jagged roaring demonic maw filled with razor teeth + giant curved boar tusks!
     mouth_y = mid + int(r * 0.56)
+    m_w_sc = 1.24 if enraged else 1.0
+    m_h_sc = 1.48 if enraged else 1.0
     m_poly = [
-        (mid - int(r * 0.46), mouth_y + int(r * 0.04)),
-        (mid - int(r * 0.24), mouth_y - int(r * 0.10)),
-        (mid + int(r * 0.24), mouth_y - int(r * 0.10)),
-        (mid + int(r * 0.46), mouth_y + int(r * 0.04)),
-        (mid + int(r * 0.30), mouth_y + int(r * 0.22)),
-        (mid - int(r * 0.30), mouth_y + int(r * 0.22)),
+        (mid - int(r * 0.46 * m_w_sc), mouth_y + int(r * 0.02)),
+        (mid - int(r * 0.26 * m_w_sc), mouth_y - int(r * 0.12 * m_h_sc)),
+        (mid + int(r * 0.26 * m_w_sc), mouth_y - int(r * 0.12 * m_h_sc)),
+        (mid + int(r * 0.46 * m_w_sc), mouth_y + int(r * 0.02)),
+        (mid + int(r * 0.34 * m_w_sc), mouth_y + int(r * 0.24 * m_h_sc)),
+        (mid - int(r * 0.34 * m_w_sc), mouth_y + int(r * 0.24 * m_h_sc)),
     ]
-    pygame.draw.polygon(img, (26, 6, 12), m_poly)
-    pygame.draw.polygon(img, outline, m_poly, max(2, int(2.2 * sc)))
-    # Jagged interior fangs
+    pygame.draw.polygon(img, (18, 4, 10), m_poly)
+    if enraged:
+        # Blazing energy glow roaring from deep inside the enraged boss's throat!
+        inner_m = [
+            (mid - int(r * 0.30), mouth_y + int(r * 0.02)),
+            (mid, mouth_y - int(r * 0.06)),
+            (mid + int(r * 0.30), mouth_y + int(r * 0.02)),
+            (mid + int(r * 0.20), mouth_y + int(r * 0.22)),
+            (mid - int(r * 0.20), mouth_y + int(r * 0.22)),
+        ]
+        pygame.draw.polygon(img, aura, inner_m)
+        pygame.draw.ellipse(img, accent, (mid - int(r * 0.18), mouth_y, int(r * 0.36), int(r * 0.16)))
+    pygame.draw.polygon(img, aura if enraged else outline, m_poly, max(2, int(2.6 * sc)))
+    # Jagged interior upper & lower fangs
     for fi in range(-2, 3):
-        fx = mid + int(fi * r * 0.12)
-        pygame.draw.polygon(img, (238, 232, 212), [(fx - int(3.5 * sc), mouth_y - int(r * 0.08)), (fx + int(3.5 * sc), mouth_y - int(r * 0.08)), (fx, mouth_y + int(r * 0.08))])
-    # Giant upward-curving war-boar tusks!
+        fx = mid + int(fi * r * (0.14 if enraged else 0.12))
+        pygame.draw.polygon(img, WHITE if enraged else (238, 232, 212), [(fx - int(3.8 * sc), mouth_y - int(r * 0.08 * m_h_sc)), (fx + int(3.8 * sc), mouth_y - int(r * 0.08 * m_h_sc)), (fx, mouth_y + int(r * 0.09))])
+        if enraged and fi != 0:
+            pygame.draw.polygon(img, WHITE, [(fx - int(3.2 * sc), mouth_y + int(r * 0.24 * m_h_sc)), (fx + int(3.2 * sc), mouth_y + int(r * 0.24 * m_h_sc)), (fx, mouth_y + int(r * 0.10))])
+    # Giant upward-curving war-boar tusks (oversized glowing demonic tusks when enraged!)
     for sd in (-1, 1):
-        t_len = 1.25 if face_style in (6, 7, 9) else 1.0
+        t_len = 1.48 if enraged else (1.25 if face_style in (6, 7, 9) else 1.0)
         _draw_curved_horn(
             img,
-            mid + sd * int(r * 0.28), mouth_y + int(r * 0.12),
-            mid + sd * int(r * 0.54 * t_len), mouth_y + int(r * 0.02),
-            mid + sd * int(r * 0.48 * t_len), mouth_y - int(r * 0.26 * t_len),
-            max(3.0, 6.2 * sc), (242, 236, 214), outline, segs=5,
+            mid + sd * int(r * 0.30), mouth_y + int(r * 0.14),
+            mid + sd * int(r * 0.58 * t_len), mouth_y + int(r * 0.00),
+            mid + sd * int(r * 0.50 * t_len), mouth_y - int(r * 0.30 * t_len),
+            max(3.5, (8.2 if enraged else 6.2) * sc),
+            accent if enraged else (242, 236, 214),
+            aura if enraged else outline,
+            segs=6,
         )
-    if face_style == 3:  # Brutal Iron War-Jaw Clamp over lower chin!
+    if face_style == 3 and not enraged:  # Brutal Iron War-Jaw Clamp over lower chin!
         jc = [
             (mid - int(r * 0.54), mouth_y - int(r * 0.04)),
             (mid + int(r * 0.54), mouth_y - int(r * 0.04)),
@@ -708,9 +1247,11 @@ def _render_boss_base_surface(
             gx_j = mid + int(gi * r * 0.16)
             pygame.draw.line(img, (18, 20, 28), (gx_j, mouth_y - int(r * 0.02)), (gx_j, mouth_y + int(r * 0.30)), max(2, int(3.0 * sc)))
 
-    # 7. 10 MENACING EVIL HEADGEAR / HORN / CROWN SILHOUETTES!
+    # 7. HEADGEAR — AWAKENED PHASE-2 DREAD CROWN / 4-HORN METAMORPHOSIS WHEN ENRAGED!
     top_y = mid - r
-    if head_style == 0:  # Spiked Executioner Steel Dread-Helm + Tall Razor Spike
+    if enraged:
+        _draw_enraged_head_evolution(img, mid, r, sc, enrage_style, aura, accent, outline, anim_phase)
+    elif head_style == 0:  # Spiked Executioner Steel Dread-Helm + Tall Razor Spike
         h_rect = pygame.Rect(mid - r - 4, top_y - int(r * 0.12), (r + 4) * 2, int(r * 0.96))
         h_s = pygame.Surface((canvas_sz, canvas_sz), pygame.SRCALPHA)
         pygame.draw.ellipse(h_s, (34, 40, 52), h_rect)
