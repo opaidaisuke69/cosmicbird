@@ -18,42 +18,81 @@ STARTER_EMERALDS: int = 15
 WHEEL_SPIN_COST_EMERALDS: int = 5
 WHEEL_SPIN10_COST_EMERALDS: int = 45
 LIMITED_WHEEL_WIN_RATE: float = 0.005  # EXACT 0.5% winning probability!
+GACHA_PITY_MAX: int = 250              # 250 pulls = GUARANTEED 1 Collab Bird Selector Card (CHOICE, not random!)
 
 
-def compute_level_clear_rewards(level_num: int, stars: int, is_endless: bool = False) -> tuple[int, int]:
-    """Return (gold, emeralds) earned for clearing any standard level or wave."""
+STAR_EMERALD_BONUS: int = 5  # +5 Emeralds per Star earned (both Campaign & Endless!)
+BOSS_RAID_GOLD_REWARD: int = 5000      # 5,000 Gold per Boss defeated in Boss Raid!
+BOSS_RAID_EMERALD_REWARD: int = 100    # 100 Emeralds per Boss defeated in Boss Raid!
+
+
+def compute_level_clear_rewards(
+    level_num: int,
+    stars: int,
+    is_endless: bool = False,
+    *,
+    is_boss: bool = False,
+    is_miniboss: bool = False,
+) -> tuple[int, int]:
+    """Return (gold, emeralds) awarded on stage clear (EXCLUDING Boss Kill + Chest loot, INCLUDING Star Emerald Bonus):
+    - Normal Campaign wave: 500–1,000 Gold + 5 Emeralds + (5 Emeralds x Stars)!
+    - Normal Endless wave:  200–300 Gold + 0 Emeralds + (5 Emeralds x Stars)!
+    - Boss / Mini-Boss stages: Boss Kill + Boss Chest pay the exact Boss Gold & Emerald bounty; clear adds (5 Emeralds x Stars)!"""
     lv = max(1, int(level_num))
-    gold = 160 + lv * 24 + max(1, int(stars)) * 55
+    st = max(1, min(3, int(stars)))
+    star_emeralds = st * STAR_EMERALD_BONUS
+    if is_boss or is_miniboss:
+        return 0, int(star_emeralds)
     if is_endless:
-        gold = int(gold * 1.15)
-    emeralds = 1 + (1 if lv % 3 == 0 else 0)
-    return gold, emeralds
-
-
-def compute_boss_chest_rewards(level_num: int, is_colossal_boss: bool) -> tuple[int, int]:
-    """Return (gold, emeralds) contained inside a Mini-Boss or Colossal Boss Treasure Chest!"""
-    lv = max(1, int(level_num))
-    if is_colossal_boss:
-        gold = 1600 + lv * 95
-        emeralds = 12 + (lv // 10) * 2
+        # Smooth 200 -> 300 Gold per Endless wave, 0 base wave Emeralds + 5 Emeralds per Star
+        gold = min(300, 200 + ((lv - 1) * 100) // 49)
+        emeralds = star_emeralds
     else:
-        gold = 650 + lv * 45
-        emeralds = 5 + (lv // 15)
+        # Smooth 500 -> 1,000 Gold per Campaign wave, 5 base wave Emeralds + 5 Emeralds per Star
+        gold = min(1000, 500 + ((lv - 1) * 500) // 99)
+        emeralds = 5 + star_emeralds
     return int(gold), int(emeralds)
 
 
+def compute_boss_kill_rewards(level_num: int, is_colossal_boss: bool, is_endless: bool = False) -> tuple[int, int]:
+    """Immediate (gold, emeralds) dropped on Boss/Mini-Boss kill (40% of total Boss bounty; Chest holds the other 60%).
+    Combined Kill + Chest EXACT totals:
+    - Campaign Mini-Boss: 2,500 Gold + 50 Emeralds
+    - Campaign Main Boss: 5,000 Gold + 100 Emeralds
+    - Endless Mini-Boss:  1,500 Gold + 5 Emeralds
+    - Endless Main Boss:  3,000 Gold + 10 Emeralds"""
+    if is_endless:
+        if is_colossal_boss:
+            return 1200, 4
+        return 600, 2
+    if is_colossal_boss:
+        return 2000, 40
+    return 1000, 20
+
+
+def compute_boss_chest_rewards(level_num: int, is_colossal_boss: bool, is_endless: bool = False) -> tuple[int, int]:
+    """Return (gold, emeralds) inside a Mini-Boss or Colossal Boss Chest (60% of total Boss bounty)."""
+    if is_endless:
+        if is_colossal_boss:
+            return 1800, 6
+        return 900, 3
+    if is_colossal_boss:
+        return 3000, 60
+    return 1500, 30
+
+
 # ======================================================================
-# 6 TACTICAL POTIONS (3 PLAYER BUFFS + 3 ENEMY DEBUFFS — BUYABLE WITH GOLD!)
+# 14 TACTICAL POTIONS (11 PLAYER BUFFS + 3 ENEMY DEBUFFS — BUYABLE WITH GOLD!)
 # ======================================================================
 
 POTIONS: list[dict] = [
-    # --- PLAYER BUFFS ---
+    # --- PAGE 1: CORE PLAYER BUFFS ---
     {
         "key": "fury_elixir",
         "name": "Fury Elixir",
         "kind": "BUFF",
         "hotkey": "1",
-        "price": 250,
+        "price": 450,
         "color": (255, 76, 56),
         "glow": (255, 198, 68),
         "short": "+65% Bird DMG",
@@ -65,7 +104,7 @@ POTIONS: list[dict] = [
         "name": "Titan Sling Tonic",
         "kind": "BUFF",
         "hotkey": "2",
-        "price": 220,
+        "price": 400,
         "color": (255, 196, 48),
         "glow": (255, 244, 152),
         "short": "+32% Sling Power",
@@ -77,20 +116,117 @@ POTIONS: list[dict] = [
         "name": "Reinforce Elixir",
         "kind": "BUFF",
         "hotkey": "3",
-        "price": 350,
+        "price": 650,
         "color": (72, 212, 255),
         "glow": (176, 248, 255),
         "short": "+2 Extra Birds",
         "hotbar": "+2 Birds",
         "desc": "Instantly summons +2 powerful reinforcement birds directly into your slingshot queue!",
     },
+    {
+        "key": "skill_overdrive",
+        "name": "Skill Overdrive Brew",
+        "kind": "BUFF",
+        "hotkey": "4",
+        "price": 600,
+        "color": (168, 72, 255),
+        "glow": (232, 174, 255),
+        "short": "+75% Skill DMG",
+        "hotbar": "+75% Skill",
+        "desc": "Overcharges ALL bird Special Abilities & Ultimates to deal +75% devastation this battle!",
+    },
+    {
+        "key": "boss_slayer",
+        "name": "Boss Slayer Elixir",
+        "kind": "BUFF",
+        "hotkey": "5",
+        "price": 750,
+        "color": (255, 42, 86),
+        "glow": (255, 158, 132),
+        "short": "+60% Boss DMG",
+        "hotbar": "+60% Boss",
+        "desc": "Forged for Boss Raids! Grants +60% bonus damage & armor-piercing strikes vs ALL Bosses!",
+    },
+    {
+        "key": "crit_surge",
+        "name": "Crit Surge Vial",
+        "kind": "BUFF",
+        "hotkey": "6",
+        "price": 550,
+        "color": (255, 224, 52),
+        "glow": (255, 252, 186),
+        "short": "+50% Crit Impact",
+        "hotbar": "+50% Crit",
+        "desc": "Charges birds with volatile lightning — every impact deals +50% critical shockwave damage!",
+    },
+    {
+        "key": "union_elixir",
+        "name": "Spirit-Devil Elixir",
+        "kind": "BUFF",
+        "hotkey": "7",
+        "price": 800,
+        "color": (192, 56, 255),
+        "glow": (88, 255, 188),
+        "short": "Spirit Dive / Union",
+        "hotbar": "Dive/Union",
+        "desc": "REQUIRED to awaken Spirit Dive (Yuno, Noelle) or Devil Union (Asta, Yami)! Consumed on transformation.",
+    },
+    # --- PAGE 2: ADVANCED PLAYER BUFFS + ENEMY DEBUFFS ---
+    {
+        "key": "colossus_brew",
+        "name": "Colossus Titan Brew",
+        "kind": "BUFF",
+        "hotkey": "1",
+        "price": 620,
+        "color": (255, 118, 36),
+        "glow": (255, 214, 128),
+        "short": "+45% Force & Mass",
+        "hotbar": "+45% Force",
+        "desc": "Infuses every bird with colossal weight (+45% impact force & +40% explosion power)!",
+    },
+    {
+        "key": "feather_tonic",
+        "name": "Celestial Feather Tonic",
+        "kind": "BUFF",
+        "hotkey": "2",
+        "price": 480,
+        "color": (118, 248, 214),
+        "glow": (222, 255, 246),
+        "short": "Low-G Soaring Arc",
+        "hotbar": "Low-G Arc",
+        "desc": "Grants anti-gravity flight (-26% gravity pull) so your birds soar straight into high Boss targets!",
+    },
+    {
+        "key": "shield_breaker",
+        "name": "Shield Breaker Serum",
+        "kind": "BUFF",
+        "hotkey": "3",
+        "price": 700,
+        "color": (64, 182, 255),
+        "glow": (188, 238, 255),
+        "short": "Shatter Shields",
+        "hotbar": "Break Shld",
+        "desc": "Instantly shatters ALL Boss & Pylon shields and grants +35% armor-piercing damage!",
+    },
+    {
+        "key": "combo_frenzy",
+        "name": "Golden Frenzy Elixir",
+        "kind": "BUFF",
+        "hotkey": "4",
+        "price": 580,
+        "color": (255, 182, 24),
+        "glow": (255, 246, 168),
+        "short": "2x Combo & Blast",
+        "hotbar": "2x Combo",
+        "desc": "Doubles Destruction Combo scaling and expands all blast & shockwave radii by +35%!",
+    },
     # --- ENEMY DEBUFFS ---
     {
         "key": "armor_shatter",
         "name": "Armor Shatter Brew",
         "kind": "DEBUFF",
-        "hotkey": "4",
-        "price": 300,
+        "hotkey": "5",
+        "price": 520,
         "color": (255, 128, 34),
         "glow": (255, 212, 112),
         "short": "-40% Wall Armor",
@@ -101,8 +237,8 @@ POTIONS: list[dict] = [
         "key": "venom_curse",
         "name": "Venom Curse Flask",
         "kind": "DEBUFF",
-        "hotkey": "5",
-        "price": 340,
+        "hotkey": "6",
+        "price": 580,
         "color": (132, 242, 54),
         "glow": (196, 86, 255),
         "short": "Poison & +45% DMG",
@@ -113,28 +249,211 @@ POTIONS: list[dict] = [
         "key": "cryo_hex",
         "name": "Cryo-Fragile Hex",
         "kind": "DEBUFF",
-        "hotkey": "6",
-        "price": 280,
+        "hotkey": "7",
+        "price": 490,
         "color": (92, 232, 255),
         "glow": (214, 252, 255),
         "short": "Freeze & Brittle",
         "hotbar": "Freeze -35%",
         "desc": "Flash-freezes ALL enemies in deep frost & chills castle walls brittle (+35% shatter damage)!",
     },
-    # --- SPIRIT DIVE & DEVIL UNION AWAKENING POTION ---
-    {
-        "key": "union_elixir",
-        "name": "Spirit-Devil Elixir",
-        "kind": "BUFF",
-        "hotkey": "7",
-        "price": 450,
-        "color": (192, 56, 255),
-        "glow": (88, 255, 188),
-        "short": "Spirit Dive / Union",
-        "hotbar": "Dive/Union",
-        "desc": "REQUIRED to awaken Spirit Dive (Yuno, Noelle) or Devil Union (Asta, Yami)! Consumed on transformation (Buy with Gold).",
-    },
 ]
+
+
+def _build_200_potions() -> None:
+    """Expand POTIONS to EXACTLY 100 Player Buff Potions + 100 Enemy Debuff Potions (200 total)!"""
+    tier_specs = [
+        ("Common",    0.18, 420,  (176, 186, 202), (224, 232, 244)),
+        ("Rare",      0.34, 680,  (76, 178, 255),  (178, 232, 255)),
+        ("Epic",      0.52, 1050, (68, 232, 128),  (182, 255, 206)),
+        ("Exotic",    0.72, 1650, (196, 86, 255),  (238, 178, 255)),
+        ("Legendary", 0.96, 2600, (255, 208, 52),  (255, 248, 176)),
+    ]
+
+    # 89 Unique Buff Potions (11 signature + 89 = 100 Buff Potions!)
+    buff_prefixes = [
+        "Solar", "Astral", "Valkyrie", "Dragon", "Thunder", "Phoenix", "Titan", "Nova",
+        "Zephyr", "Aegis", "Starlight", "Eclipse", "Crimson", "Emerald", "Obsidian", "Celestial",
+        "Imperial", "Sovereign", "Hyperion", "Omega",
+    ]
+    buff_archetypes = [
+        ("Might Elixir",      "bird_dmg",     (255, 88, 62),  (255, 204, 118)),
+        ("Arcane Surge",      "skill_dmg",    (176, 78, 255), (236, 184, 255)),
+        ("Bossbane Vial",     "boss_dmg",     (255, 48, 92),  (255, 168, 152)),
+        ("Sling Draught",     "sling_power",  (255, 198, 56), (255, 246, 172)),
+        ("Shockwave Tonic",   "blast_radius", (72, 218, 255), (192, 248, 255)),
+        ("Piercer Serum",     "armor_pierce", (92, 238, 196), (206, 255, 238)),
+        ("Frenzy Nectar",     "combo_mult",   (255, 162, 38), (255, 236, 148)),
+        ("Colossus Brew",     "force_mult",   (238, 112, 48), (255, 212, 138)),
+        ("Windwalker Oil",    "low_grav",     (124, 246, 224),(222, 255, 248)),
+        ("Reinforce Flask",   "extra_bird",   (86, 196, 255), (202, 240, 255)),
+    ]
+    cur_buffs = sum(1 for p in POTIONS if p["kind"] == "BUFF")
+    bi = 0
+    while cur_buffs < 100:
+        tier_i = min(4, (bi * 5) // 89)
+        t_name, t_str, base_p, _, _ = tier_specs[tier_i]
+        pref = buff_prefixes[bi % len(buff_prefixes)]
+        arch_name, eff_k, col_c, glow_c = buff_archetypes[(bi // len(buff_prefixes) + bi * 3) % len(buff_archetypes)]
+        num_tag = bi + 12
+        price = int(round((base_p + (bi % 7) * 45) / 10.0) * 10)
+        pct = int(round((18 + t_str * 88) + (bi % 5) * 4))
+        if eff_k == "bird_dmg":
+            short_s = f"+{pct}% Bird DMG"
+            desc_s = f"[{t_name}] Empowers all birds with +{pct}% attack damage for this battle!"
+            eff = {"bird_dmg": 1.0 + pct / 100.0}
+        elif eff_k == "skill_dmg":
+            short_s = f"+{pct + 10}% Skill DMG"
+            desc_s = f"[{t_name}] Supercharges all bird special skills by +{pct + 10}% damage!"
+            eff = {"skill_dmg": 1.0 + (pct + 10) / 100.0}
+        elif eff_k == "boss_dmg":
+            short_s = f"+{pct + 15}% Boss DMG"
+            desc_s = f"[{t_name}] Deals +{pct + 15}% bonus damage & armor pierce against Bosses!"
+            eff = {"boss_dmg": 1.0 + (pct + 15) / 100.0}
+        elif eff_k == "sling_power":
+            sp = min(55, 14 + tier_i * 9 + (bi % 4) * 2)
+            short_s = f"+{sp}% Sling Pwr"
+            desc_s = f"[{t_name}] Boosts slingshot launch power by +{sp}% & impact velocity!"
+            eff = {"sling_power": 1.0 + sp / 100.0}
+        elif eff_k == "blast_radius":
+            br = min(65, 16 + tier_i * 10 + (bi % 4) * 2)
+            short_s = f"+{br}% Blast AoE"
+            desc_s = f"[{t_name}] Expands all explosions & shockwaves by +{br}% radius & +{pct // 2}% DMG!"
+            eff = {"blast_radius": 1.0 + br / 100.0, "bird_dmg": 1.0 + (pct * 0.5) / 100.0}
+        elif eff_k == "armor_pierce":
+            ap = min(45, 12 + tier_i * 7 + (bi % 3) * 2)
+            short_s = f"+{ap}% Armor Pierce"
+            desc_s = f"[{t_name}] Strips Boss/Pylon armor by {ap}% & adds +{pct // 2}% piercing DMG!"
+            eff = {"armor_pierce": ap / 100.0, "bird_dmg": 1.0 + (pct * 0.5) / 100.0}
+        elif eff_k == "combo_mult":
+            short_s = f"+{pct}% Combo Pwr"
+            desc_s = f"[{t_name}] Amplifies Destruction Combos & grants +{pct // 2}% impact force!"
+            eff = {"combo_mult": 1.0 + pct / 100.0, "force_mult": 1.0 + (pct * 0.5) / 100.0}
+        elif eff_k == "force_mult":
+            short_s = f"+{pct}% Smash Force"
+            desc_s = f"[{t_name}] Infuses birds with +{pct}% heavy knockback & crushing mass!"
+            eff = {"force_mult": 1.0 + pct / 100.0, "bird_dmg": 1.0 + (pct * 0.45) / 100.0}
+        elif eff_k == "low_grav":
+            lg = min(38, 12 + tier_i * 6)
+            short_s = f"-{lg}% Gravity Arc"
+            desc_s = f"[{t_name}] Cuts gravity pull by -{lg}% for soaring long-range precision strikes!"
+            eff = {"gravity_mult": max(0.58, 1.0 - lg / 100.0)}
+        else:
+            eb = 1 if tier_i < 2 else (2 if tier_i < 4 else 3)
+            short_s = f"+{eb} Bonus Bird" + ("s" if eb > 1 else "")
+            desc_s = f"[{t_name}] Summons +{eb} reinforcement bird{'s' if eb > 1 else ''} straight into your slingshot!"
+            eff = {"extra_birds": eb}
+        POTIONS.append({
+            "key": f"buff_{num_tag:03d}",
+            "name": f"{pref} {arch_name} #{num_tag}",
+            "kind": "BUFF",
+            "tier": t_name,
+            "hotkey": str((cur_buffs % 7) + 1),
+            "price": price,
+            "color": col_c,
+            "glow": glow_c,
+            "short": short_s,
+            "hotbar": short_s[:11],
+            "desc": desc_s,
+            "effect": eff,
+        })
+        cur_buffs += 1
+        bi += 1
+
+    # 97 Unique Debuff Potions (3 signature + 97 = 100 Debuff Potions!)
+    debuff_prefixes = [
+        "Venom", "Blight", "Abyssal", "Plague", "Frostbite", "Cursed", "Ruin", "Corrosive",
+        "Wither", "Shadow", "Hexed", "Brimstone", "Decay", "Shatter", "Doom", "Malice",
+        "Necro", "Acidic", "Void", "Dread",
+    ]
+    debuff_archetypes = [
+        ("Armor Melt",       "wall_cut",   (255, 126, 38), (255, 216, 128)),
+        ("Plague Flask",     "pig_cut",    (132, 242, 58), (206, 255, 132)),
+        ("Boss Hex",         "boss_cut",   (218, 52, 132), (255, 152, 208)),
+        ("Cryo Freeze",      "frost_hex",  (86, 228, 255), (212, 252, 255)),
+        ("Vulnerability",    "enemy_vuln", (182, 68, 255), (238, 168, 255)),
+        ("Shield Rend",      "shield_cut", (62, 186, 255), (186, 238, 255)),
+        ("Acid Deluge",      "acid_hex",   (112, 255, 76), (212, 255, 158)),
+        ("Carapace Crack",   "boss_armor", (255, 92, 68),  (255, 198, 152)),
+    ]
+    cur_debuffs = sum(1 for p in POTIONS if p["kind"] == "DEBUFF")
+    di = 0
+    while cur_debuffs < 100:
+        tier_i = min(4, (di * 5) // 97)
+        t_name, t_str, base_p, _, _ = tier_specs[tier_i]
+        pref = debuff_prefixes[di % len(debuff_prefixes)]
+        arch_name, eff_k, col_c, glow_c = debuff_archetypes[(di // len(debuff_prefixes) + di * 3) % len(debuff_archetypes)]
+        num_tag = di + 4
+        price = int(round((base_p + (di % 7) * 45) / 10.0) * 10)
+        if eff_k == "wall_cut":
+            wc = min(65, 18 + tier_i * 10 + (di % 4) * 2)
+            short_s = f"-{wc}% Wall HP"
+            desc_s = f"[{t_name}] Corrodes all enemy walls for -{wc}% HP & cracks fortress armor!"
+            eff = {"wall_hp_cut": wc / 100.0}
+        elif eff_k == "pig_cut":
+            pc = min(50, 14 + tier_i * 8 + (di % 3) * 2)
+            bc = max(5, pc // 3)
+            short_s = f"-{pc}% Pig/-{bc}% Boss"
+            desc_s = f"[{t_name}] Poisons enemies (-{pc}% pig / -{bc}% boss HP) & applies acid burn!"
+            eff = {"pig_hp_cut": pc / 100.0, "boss_hp_cut": bc / 100.0, "acid_sec": 2.4}
+        elif eff_k == "boss_cut":
+            bc = min(22, 6 + tier_i * 4 + (di % 2))
+            short_s = f"-{bc}% Boss HP"
+            desc_s = f"[{t_name}] Drains -{bc}% of Boss max HP & curses Boss with +35% vulnerability!"
+            eff = {"boss_hp_cut": bc / 100.0, "enemy_vuln": True}
+        elif eff_k == "frost_hex":
+            fs = round(3.0 + tier_i * 1.4, 1)
+            short_s = f"Freeze {fs:.0f}s"
+            desc_s = f"[{t_name}] Flash-freezes enemies for {fs:.1f}s & turns walls brittle (+35% shatter)!"
+            eff = {"frost_sec": fs, "brittle_walls": True}
+        elif eff_k == "enemy_vuln":
+            ev = 25 + tier_i * 12
+            short_s = f"Foes +{ev}% DMG"
+            desc_s = f"[{t_name}] Marks ALL Pigs & Bosses to take +{ev}% extra damage from every hit!"
+            eff = {"enemy_vuln": True, "boss_dmg": 1.0 + ev / 100.0}
+        elif eff_k == "shield_cut":
+            ap = min(35, 10 + tier_i * 6)
+            short_s = f"Break & -{ap}% Arm"
+            desc_s = f"[{t_name}] Shatters Pylon/Boss shields & strips {ap}% Boss carapace durability!"
+            eff = {"shield_break": True, "armor_pierce": ap / 100.0}
+        elif eff_k == "acid_hex":
+            wc = min(42, 12 + tier_i * 7)
+            short_s = f"Acid -{wc}% Wall"
+            desc_s = f"[{t_name}] Acid rain melts -{wc}% wall HP & poisons every enemy with venom!"
+            eff = {"wall_hp_cut": wc / 100.0, "acid_sec": 3.2, "enemy_vuln": True}
+        else:
+            ap = min(40, 12 + tier_i * 7)
+            bc = min(16, 4 + tier_i * 3)
+            short_s = f"-{ap}% Boss Arm"
+            desc_s = f"[{t_name}] Fractures Boss armor by {ap}% & inflicts -{bc}% instant Boss HP burn!"
+            eff = {"armor_pierce": ap / 100.0, "boss_hp_cut": bc / 100.0}
+        POTIONS.append({
+            "key": f"debuff_{num_tag:03d}",
+            "name": f"{pref} {arch_name} #{num_tag}",
+            "kind": "DEBUFF",
+            "tier": t_name,
+            "hotkey": str((cur_debuffs % 7) + 1),
+            "price": price,
+            "color": col_c,
+            "glow": glow_c,
+            "short": short_s,
+            "hotbar": short_s[:11],
+            "desc": desc_s,
+            "effect": eff,
+        })
+        cur_debuffs += 1
+        di += 1
+
+    for p in POTIONS:
+        p.setdefault("tier", "Epic" if p["price"] >= 600 else "Rare")
+
+
+_build_200_potions()
+
+BUFF_POTIONS: list[dict] = [p for p in POTIONS if p["kind"] == "BUFF"]
+DEBUFF_POTIONS: list[dict] = [p for p in POTIONS if p["kind"] == "DEBUFF"]
+assert len(BUFF_POTIONS) == 100, f"Expected 100 Buff Potions, got {len(BUFF_POTIONS)}"
+assert len(DEBUFF_POTIONS) == 100, f"Expected 100 Debuff Potions, got {len(DEBUFF_POTIONS)}"
 
 POTION_BY_KEY: dict[str, dict] = {p["key"]: p for p in POTIONS}
 POTION_ORDER: list[str] = [p["key"] for p in POTIONS]
@@ -318,6 +637,89 @@ def roll_emerald_wheel(rng: random.Random | None = None) -> int:
         if scaled < acc:
             return idx
     return 1
+
+
+def roll_gacha_card_pull(rng: random.Random | None = None, *, guaranteed_collab: bool = False) -> dict:
+    """Generate a single surprising Mystery Card Pull payload (Gold, Emeralds, Buff/Debuff Potions, or 0.5% Collab Selector Card!)."""
+    rr = rng or random
+    seg_idx = 0 if guaranteed_collab else roll_emerald_wheel(rr)
+    seg = WHEEL_SEGMENTS[seg_idx]
+    rtype = seg["reward_type"]
+    if rtype in ("collab_char", "limited_char"):
+        return {
+            "reward_type": "collab_selector",
+            "rarity": "MYTHIC",
+            "title": "COLLAB SELECTOR!",
+            "sub": "PICK ANY COLLAB BIRD!",
+            "amount": 1,
+            "potion_key": None,
+            "color": (255, 206, 52),
+            "glow": (255, 118, 244),
+            "revealed": False,
+            "flip_t": 0.0,
+            "pity_triggered": guaranteed_collab,
+        }
+    if rtype == "buff_potion":
+        pot = rr.choice(BUFF_POTIONS)
+        return {
+            "reward_type": "buff_potion",
+            "rarity": pot.get("tier", "Epic").upper(),
+            "title": pot["name"][:18],
+            "sub": f"BUFF • {pot['short']}",
+            "amount": 1,
+            "potion_key": pot["key"],
+            "color": pot["color"],
+            "glow": pot["glow"],
+            "revealed": False,
+            "flip_t": 0.0,
+            "pity_triggered": False,
+        }
+    if rtype == "debuff_potion":
+        pot = rr.choice(DEBUFF_POTIONS)
+        return {
+            "reward_type": "debuff_potion",
+            "rarity": pot.get("tier", "Epic").upper(),
+            "title": pot["name"][:18],
+            "sub": f"HEX • {pot['short']}",
+            "amount": 1,
+            "potion_key": pot["key"],
+            "color": pot["color"],
+            "glow": pot["glow"],
+            "revealed": False,
+            "flip_t": 0.0,
+            "pity_triggered": False,
+        }
+    if rtype == "emerald":
+        amt = int(seg["amount"])
+        return {
+            "reward_type": "emerald",
+            "rarity": "EPIC",
+            "title": f"+{amt} EMERALDS",
+            "sub": "Cosmic Gems!",
+            "amount": amt,
+            "potion_key": None,
+            "color": (46, 224, 138),
+            "glow": (148, 255, 198),
+            "revealed": False,
+            "flip_t": 0.0,
+            "pity_triggered": False,
+        }
+    amt = int(seg["amount"])
+    rar = "EXOTIC" if amt >= 2500 else ("EPIC" if amt >= 1000 else ("RARE" if amt >= 500 else "COMMON"))
+    col = (255, 174, 42) if amt >= 2500 else ((188, 92, 232) if amt >= 1000 else ((76, 152, 248) if amt >= 500 else (112, 134, 168)))
+    return {
+        "reward_type": "gold",
+        "rarity": rar,
+        "title": f"+{amt:,} GOLD",
+        "sub": seg["sub"],
+        "amount": amt,
+        "potion_key": None,
+        "color": col,
+        "glow": GOLD,
+        "revealed": False,
+        "flip_t": 0.0,
+        "pity_triggered": False,
+    }
 
 
 # ======================================================================

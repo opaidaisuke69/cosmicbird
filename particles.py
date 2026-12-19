@@ -7,6 +7,7 @@ import random
 import pygame
 
 from constants import (
+    DEFAULT_GRAPHICS_QUALITY,
     GOLD,
     GROUND_Y,
     IS_ANDROID,
@@ -14,6 +15,7 @@ from constants import (
     WHITE,
     fast_convert_alpha,
     get_font,
+    get_graphics_cfg,
     render_outlined_text,
 )
 
@@ -428,6 +430,18 @@ class ParticleSystem:
         self._flash_surf: pygame.Surface | None = None
         self.shake_intensity: float = 0.0
         self.shake_offset: tuple[int, int] = (0, 0)
+        self.graphics_quality: str = DEFAULT_GRAPHICS_QUALITY
+        self.max_particles: int = 200 if IS_ANDROID else 480
+        self.max_debris: int = 48 if IS_ANDROID else 110
+        self.particle_mult: float = 0.68 if IS_ANDROID else 1.0
+        self.set_graphics_quality(DEFAULT_GRAPHICS_QUALITY)
+
+    def set_graphics_quality(self, quality: str) -> None:
+        cfg = get_graphics_cfg(quality)
+        self.graphics_quality = str(cfg["key"])
+        self.max_particles = int(cfg["max_particles"])
+        self.max_debris = int(cfg["max_debris"])
+        self.particle_mult = float(cfg["particle_mult"])
 
     def clear(self) -> None:
         self.particles.clear()
@@ -1425,11 +1439,11 @@ class ParticleSystem:
 
     def update(self, dt: float) -> None:
         self.particles = [p for p in self.particles if p.update(dt)]
-        max_p = 200 if IS_ANDROID else 480
+        max_p = self.max_particles
         if len(self.particles) > max_p:
             self.particles = self.particles[-max_p:]
         self.debris = [d for d in self.debris if d.update(dt)]
-        max_d = 48 if IS_ANDROID else 110
+        max_d = self.max_debris
         if len(self.debris) > max_d:
             self.debris = self.debris[-max_d:]
         self.rings = [r for r in self.rings if r.update(dt)]

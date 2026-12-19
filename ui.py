@@ -11,8 +11,11 @@ from challenges import BATTLEFIELD_CHALLENGES, get_challenge_for_level
 from constants import (
     BIRD_TIER_CATEGORIES,
     BIRD_TIER_CONFIG,
+    DEFAULT_GRAPHICS_QUALITY,
     GOLD,
     GOLD_DARK,
+    GRAPHICS_QUALITIES,
+    GRAPHICS_QUALITY_CFG,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     UI_BLUE,
@@ -29,6 +32,7 @@ from constants import (
     get_bird_tier_color,
     get_bird_tier_info,
     get_font,
+    get_graphics_cfg,
     get_squad_point_budget,
     get_squad_points,
     render_outlined_text,
@@ -40,6 +44,8 @@ from levels import (
     Level,
     get_bird_damage_scale_for_level,
     get_boss_hp,
+    get_boss_raid_armor_mult,
+    get_boss_raid_hp,
     get_campaign_chapter_name,
     get_miniboss_hp,
     get_target_pig_count,
@@ -737,6 +743,10 @@ class UIManager:
         combo_count: int = 0,
         combo_mult: float = 1.0,
         star_tasks: list[dict] | None = None,
+        fps: float = 60.0,
+        frame_ms: float = 16.6,
+        graphics_quality: str = DEFAULT_GRAPHICS_QUALITY,
+        hud_potion_page: int = 0,
     ) -> list[Button]:
         ab_key = (
             (
@@ -769,8 +779,10 @@ class UIManager:
         cam_l = (not bird_airborne) and (cam_x > 160)
         cam_r = (not bird_airborne) and (cam_x < cam_max_x - 160)
         hov_sig = tuple(i for i, b in enumerate(self._hud_cached_btns) if b.rect.collidepoint(mouse_pos))
-        hud_hz = 6.0 if IS_ANDROID else 10.0
+        gcfg = get_graphics_cfg(graphics_quality)
+        hud_hz = float(gcfg.get("hud_hz", 6.0 if IS_ANDROID else 10.0))
         t_tick = int(anim_time * hud_hz)
+        fps_i = int(round(fps))
         hud_key = (
             level.number,
             mode,
@@ -794,6 +806,9 @@ class UIManager:
             combo_count,
             pylon_shield_active,
             tasks_sig,
+            fps_i,
+            graphics_quality,
+            hud_potion_page,
             t_tick,
         )
         if self._hud_cache_surf is None:
@@ -826,6 +841,10 @@ class UIManager:
                 combo_count=combo_count,
                 combo_mult=combo_mult,
                 star_tasks=star_tasks,
+                fps=fps,
+                frame_ms=frame_ms,
+                graphics_quality=graphics_quality,
+                hud_potion_page=hud_potion_page,
             )
         # Blit ONLY the occupied HUD strips (top band incl. Star Tasks panel, optional pan arrows, bottom potion/control strip)!
         surface.blit(self._hud_cache_surf, (0, 0), area=pygame.Rect(0, 0, SCREEN_WIDTH, 224))
@@ -862,6 +881,10 @@ class UIManager:
         combo_count: int = 0,
         combo_mult: float = 1.0,
         star_tasks: list[dict] | None = None,
+        fps: float = 60.0,
+        frame_ms: float = 16.6,
+        graphics_quality: str = DEFAULT_GRAPHICS_QUALITY,
+        hud_potion_page: int = 0,
     ) -> list[Button]:
         active_btns: list[Button] = []
 
@@ -917,7 +940,10 @@ class UIManager:
             wave_sub = get_font(11, bold=True).render(sub_s, True, sub_col)
             surface.blit(wave_sub, (left_rect.x + 12, left_rect.y + 77))
         else:
-            if level.is_boss_level:
+            if mode == "boss_raid":
+                hdr_s = f"BOSS RAID LV.{level.number} • BOSS #{level.boss_design_id + 1}/100"
+                hdr_col = (255, 92, 108)
+            elif level.is_boss_level:
                 hdr_s = f"LVL {level.number}/{CAMPAIGN_LEVEL_COUNT} • COLOSSAL BOSS RAID"
                 hdr_col = (255, 116, 90)
             elif level.is_miniboss_level:
@@ -952,7 +978,10 @@ class UIManager:
                 sc_s = (1.0 + 0.14 * math.sin(anim_time * 5.0 + si)) if earned_s else 1.0
                 draw_star(surface, mx, bar_r.centery, 7.2, filled=earned_s, scale=sc_s)
 
-            if level.is_boss_level:
+            if mode == "boss_raid":
+                c_sub = f"BOSS ONLY • Armor {level.durability_scale:.2f}x • +100E +5kG"
+                c_col = (255, 198, 128)
+            elif level.is_boss_level:
                 c_sub = f"BOSS: {level.boss_name} + Escorts!"
                 c_col = (255, 212, 132)
             else:
@@ -1399,47 +1428,83 @@ class UIManager:
                     radius=6,
                 )
 
-        # 4. GODLY GILDED 7-SLOT IN-GAME POTION HOTBAR (Cleanly on underground strip x=304..1266, y=641..683!)
+        # 3.9 LIVE FPS COUNTER & 4-TIER GRAPHICS SELECTOR (Bottom-left underground strip x=14..294, y=641..683!)
+        fps_i = max(0, int(round(fps)))
+        fps_col = (96, 255, 168) if fps_i >= 52 else ((255, 214, 78) if fps_i >= 35 else (255, 96, 108))
+        fps_r = pygame.Rect(14, SCREEN_HEIGHT - 79, 122, 42)
+        _draw_golden_card(surface, fps_r, (20, 26, 42), (12, 16, 28), border_col=fps_col, hovered=False, anim_time=anim_time, radius=10, alpha=232)
+        pygame.draw.circle(surface, fps_col, (fps_r.x + 14, fps_r.y + 15), 4)
+        f_main = render_outlined_text(f"{fps_i} FPS", get_font(14, bold=True), fps_col, outline_width=1)
+        surface.blit(f_main, (fps_r.x + 24, fps_r.y + 4))
+        f_sub = get_font(10, bold=True).render(f"FRAME  {frame_ms:.1f}ms", True, (186, 206, 232))
+        surface.blit(f_sub, (fps_r.x + 12, fps_r.y + 24))
+
+        gcfg = get_graphics_cfg(graphics_quality)
+        g_col = gcfg["color"]
+        gfx_r = pygame.Rect(142, SCREEN_HEIGHT - 79, 152, 42)
+        g_hov = gfx_r.collidepoint(mouse_pos)
+        dr_g = _draw_golden_card(
+            surface,
+            gfx_r,
+            (34, 28, 54),
+            (18, 14, 34),
+            border_col=WHITE if g_hov else g_col,
+            hovered=g_hov,
+            anim_time=anim_time,
+            shine=g_hov,
+            radius=10,
+            alpha=236,
+        )
+        g_hdr = get_font(9, bold=True).render("GRAPHICS (TAP)", True, (188, 204, 232))
+        surface.blit(g_hdr, (dr_g.x + 11, dr_g.y + 4))
+        g_val = render_outlined_text(gcfg["label"], get_font(13, bold=True), g_col, outline_width=1)
+        surface.blit(g_val, (dr_g.x + 11, dr_g.y + 18))
+        # Mini 4-bar signal indicator for LOW / MED / HIGH / ULTRA
+        q_idx = GRAPHICS_QUALITIES.index(graphics_quality) if graphics_quality in GRAPHICS_QUALITIES else 2
+        for bi in range(4):
+            bh = 6 + bi * 4
+            bx = dr_g.right - 34 + bi * 7
+            by = dr_g.bottom - 8 - bh
+            bcol = g_col if bi <= q_idx else (56, 62, 82)
+            pygame.draw.rect(surface, bcol, (bx, by, 5, bh), border_radius=2)
+        active_btns.append(Button(gfx_r, "", action="cycle_graphics"))
+
+        # 4. CLEAN GILDED POTION BAG BUTTON ONLY (All potions live inside the Bag — zero HUD clutter!)
         if potions is not None:
             act_p = active_potions or set()
-            n_pots = len(POTIONS)
-            gap_s = 5
-            px0 = 304 if n_pots >= 7 else 438
-            slot_w = min(132, (SCREEN_WIDTH - 14 - px0 - (n_pots - 1) * gap_s) // max(1, n_pots))
-            slot_h = 42
             py0 = SCREEN_HEIGHT - 79
-            for pi, pot in enumerate(POTIONS):
-                pkey = pot["key"]
-                qty = int(potions.get(pkey, 0))
-                is_act = pkey in act_p
-                sr = pygame.Rect(px0 + pi * (slot_w + gap_s), py0, slot_w, slot_h)
-                hov = sr.collidepoint(mouse_pos)
-                bd_c = GOLD if is_act else (pot["color"] if qty > 0 else (72, 68, 86))
-                top_s = (58, 44, 18) if is_act else ((34, 30, 52) if qty > 0 else (20, 18, 30))
-                bot_s = (34, 24, 10) if is_act else ((18, 16, 32) if qty > 0 else (12, 12, 20))
-                dr_s = _draw_golden_card(
-                    surface,
-                    sr,
-                    top_s,
-                    bot_s,
-                    border_col=bd_c,
-                    hovered=hov and (qty > 0 or is_act),
-                    anim_time=anim_time + pi * 0.35,
-                    shine=is_act,
-                    radius=10,
-                    alpha=238 if (is_act or qty > 0) else 198,
-                )
-                draw_potion_flask(surface, dr_s.x + 19, dr_s.centery + 1, pkey, radius=12.5, anim_time=anim_time + pi * 0.4)
-                nm_p = get_font(10, bold=True).render(f"[{pot['hotkey']}] {pot.get('hotbar', pot['short'])}", True, WHITE if (qty > 0 or is_act) else (138, 146, 168))
-                surface.blit(nm_p, (dr_s.x + 34, dr_s.y + 6))
-                st_lbl = "ACTIVE!" if is_act else (f"x{qty} • {pot['kind']}" if qty > 0 else "EMPTY (SHOP)")
-                st_col = GOLD if is_act else ((136, 252, 168) if (qty > 0 and pot["kind"] == "BUFF") else ((255, 178, 92) if qty > 0 else (124, 132, 152)))
-                surface.blit(get_font(9, bold=True).render(st_lbl, True, st_col), (dr_s.x + 34, dr_s.y + 23))
-                active_btns.append(Button(sr, "", action=f"use_potion:{pkey}"))
+            slot_h = 42
+            total_owned_pots = sum(max(0, int(v)) for v in potions.values())
+            act_cnt = len(act_p)
+
+            bag_r = pygame.Rect(304, py0, 214, slot_h)
+            bag_hov = bag_r.collidepoint(mouse_pos)
+            dr_b = _draw_golden_card(
+                surface,
+                bag_r,
+                (176, 112, 24) if total_owned_pots > 0 else (48, 42, 72),
+                (92, 52, 10) if total_owned_pots > 0 else (24, 20, 42),
+                border_col=WHITE if bag_hov else GOLD,
+                hovered=bag_hov,
+                anim_time=anim_time,
+                shine=(total_owned_pots > 0),
+                radius=10,
+                alpha=244,
+            )
+            # Crisp satchel icon on left of POTION BAG button
+            pygame.draw.rect(surface, (255, 224, 118), (dr_b.x + 12, dr_b.y + 13, 20, 18), border_radius=4)
+            pygame.draw.rect(surface, (82, 46, 10), (dr_b.x + 12, dr_b.y + 13, 20, 18), 2, border_radius=4)
+            pygame.draw.arc(surface, GOLD, (dr_b.x + 15, dr_b.y + 7, 14, 10), 0.0, math.pi, 2)
+            bt1 = render_outlined_text("POTION BAG  [B]", get_font(13, bold=True), WHITE, outline_width=1)
+            sub_b = f"{total_owned_pots} OWNED  •  {act_cnt} ACTIVE" if act_cnt > 0 else f"{total_owned_pots} POTIONS OWNED (TAP)"
+            bt2 = get_font(10, bold=True).render(sub_b, True, (148, 255, 178) if act_cnt > 0 else (255, 244, 178))
+            surface.blit(bt1, (dr_b.x + 40, dr_b.y + 4))
+            surface.blit(bt2, (dr_b.x + 40, dr_b.y + 23))
+            active_btns.append(Button(bag_r, "", action="toggle_potion_bag"))
 
         bar_rect = pygame.Rect(14, SCREEN_HEIGHT - 32, SCREEN_WIDTH - 28, 24)
         draw_panel(surface, bar_rect, alpha=198, radius=8, border_col=(168, 128, 44))
-        controls = "Drag: Shoot  |  Space/Click: Ability  |  [1]-[7]: Potions  |  Arrows/Drag: Pan  |  R: Restart  |  G: Guide  |  F11: Fullscreen  |  Esc: Pause"
+        controls = "Drag: Shoot  |  Space/Click: Ability  |  [B]: Open Potion Bag  |  Arrows/Drag: Pan  |  R: Restart  |  G: Guide  |  F11: Fullscreen  |  Esc: Pause"
         c_txt = get_font(12, bold=False).render(controls, True, (226, 234, 246))
         surface.blit(c_txt, c_txt.get_rect(center=bar_rect.center))
 
@@ -1462,6 +1527,11 @@ class UIManager:
         spotlight_key: str | None = None,
         is_fullscreen: bool = False,
         reset_confirm: bool = False,
+        fps: float = 60.0,
+        frame_ms: float = 16.6,
+        graphics_quality: str = DEFAULT_GRAPHICS_QUALITY,
+        hud_potion_page: int = 0,
+        boss_raid_best_stage: int = 0,
     ) -> list[Button]:
         """GODLY GOLDEN AAA REAL-GAME MAIN LOBBY UI!"""
         # ------------------------------------------------------------------
@@ -1507,6 +1577,45 @@ class UIManager:
         rt = render_outlined_text("CONFIRM?" if reset_confirm else "RESET SAVE", get_font(11, bold=True), GOLD if reset_confirm else (246, 212, 218), outline_width=1)
         surface.blit(rt, rt.get_rect(center=(rst_r.centerx, rst_r.centery - (2 if r_hov else 0))))
         buttons.append(Button(rst_r, "", action="reset_save"))
+
+        # Top-Center 4-Tier Graphics Quality Selector Pill (LOW / MEDIUM / HIGH / ULTRA HIGH)
+        gcfg = get_graphics_cfg(graphics_quality)
+        g_col = gcfg["color"]
+        gfx_r = pygame.Rect(488, 15, 140, 44)
+        gx_hov = gfx_r.collidepoint(mouse_pos)
+        dr_gx = _draw_golden_card(
+            surface,
+            gfx_r,
+            (36, 28, 58),
+            (18, 14, 34),
+            border_col=WHITE if gx_hov else g_col,
+            hovered=gx_hov,
+            anim_time=anim_time,
+            shine=gx_hov,
+            radius=12,
+            alpha=238,
+        )
+        surface.blit(get_font(9, bold=True).render("GRAPHICS", True, (194, 208, 236)), (dr_gx.x + 11, dr_gx.y + 5))
+        gv_s = render_outlined_text(gcfg["label"], get_font(12, bold=True), g_col, outline_width=1)
+        surface.blit(gv_s, (dr_gx.x + 11, dr_gx.y + 19))
+        q_idx = GRAPHICS_QUALITIES.index(graphics_quality) if graphics_quality in GRAPHICS_QUALITIES else 2
+        for bi in range(4):
+            bh = 6 + bi * 4
+            bx = dr_gx.right - 33 + bi * 7
+            by = dr_gx.bottom - 9 - bh
+            pygame.draw.rect(surface, g_col if bi <= q_idx else (56, 62, 82), (bx, by, 5, bh), border_radius=2)
+        buttons.append(Button(gfx_r, "", action="cycle_graphics"))
+
+        # Top-Center Live FPS Counter Pill (60 FPS + frame ms!)
+        fps_i = max(0, int(round(fps)))
+        fps_col = (96, 255, 168) if fps_i >= 52 else ((255, 214, 78) if fps_i >= 35 else (255, 96, 108))
+        fps_r = pygame.Rect(634, 15, 94, 44)
+        _draw_golden_card(surface, fps_r, (20, 26, 44), (12, 16, 28), border_col=fps_col, hovered=False, anim_time=anim_time, radius=12, alpha=236)
+        pygame.draw.circle(surface, fps_col, (fps_r.x + 13, fps_r.y + 15), 4)
+        ft_s = render_outlined_text(f"{fps_i} FPS", get_font(13, bold=True), fps_col, outline_width=1)
+        surface.blit(ft_s, (fps_r.x + 22, fps_r.y + 5))
+        fms_s = get_font(10, bold=True).render(f"{frame_ms:.1f} ms", True, (186, 206, 232))
+        surface.blit(fms_s, (fps_r.x + 14, fps_r.y + 25))
 
         # Top-Right Gold Currency Pill (Clickable -> Shop!)
         gold_r = pygame.Rect(736, 15, 148, 44)
@@ -1703,10 +1812,12 @@ class UIManager:
         surface.blit(nm_big, nm_big.get_rect(center=(sp_cx, stage_r.y + 258)))
         surface.blit(sk_sub, sk_sub.get_rect(center=(sp_cx, stage_r.y + 283)))
 
-        own_pill = pygame.Rect(sp_cx - 118, stage_r.y + 300, 236, 28)
-        pygame.draw.rect(surface, (20, 98, 56), own_pill, border_radius=10)
-        pygame.draw.rect(surface, BIRD_TIER_CONFIG["Legendary"]["color"], own_pill, 2, border_radius=10)
-        own_t = get_font(11, bold=True).render("LEGENDARY (5 PT)  •  OWNED", True, BIRD_TIER_CONFIG["Legendary"]["color"])
+        spot_owned = spot_k in owned_collabs
+        own_pill = pygame.Rect(sp_cx - 122, stage_r.y + 300, 244, 28)
+        pygame.draw.rect(surface, (20, 98, 56) if spot_owned else (56, 28, 48), own_pill, border_radius=10)
+        pygame.draw.rect(surface, BIRD_TIER_CONFIG["Legendary"]["color"] if spot_owned else (216, 118, 178), own_pill, 2, border_radius=10)
+        own_lbl = "LEGENDARY (5 PT)  •  OWNED" if spot_owned else "LEGENDARY (5 PT)  •  SPIN WHEEL"
+        own_t = get_font(11, bold=True).render(own_lbl, True, BIRD_TIER_CONFIG["Legendary"]["color"] if spot_owned else (255, 198, 226))
         surface.blit(own_t, own_t.get_rect(center=own_pill.center))
 
         # Vertical Golden Filigree Divider inside Sanctuary Stage
@@ -1759,9 +1870,10 @@ class UIManager:
             st = get_font(9, bold=True).render(short_sr, True, GOLD)
             surface.blit(nt, (mr.x + 58, mr.y + 12))
             surface.blit(st, (mr.x + 58, mr.y + 30))
+            ck_owned = ckey in owned_collabs
             ob = pygame.Rect(mr.x + 58, mr.y + 47, 45, 17)
-            pygame.draw.rect(surface, (24, 118, 66), ob, border_radius=5)
-            surface.blit(get_font(9, bold=True).render("OWNED", True, (226, 255, 234)), (ob.x + 4, ob.y + 2))
+            pygame.draw.rect(surface, (24, 118, 66) if ck_owned else (66, 32, 48), ob, border_radius=5)
+            surface.blit(get_font(9, bold=True).render("OWNED" if ck_owned else "LOCKED", True, (226, 255, 234) if ck_owned else (242, 172, 196)), (ob.x + (4 if ck_owned else 3), ob.y + 2))
             tp = pygame.Rect(mr.x + 106, mr.y + 47, 32, 17)
             pygame.draw.rect(surface, (52, 38, 10), tp, border_radius=5)
             pygame.draw.rect(surface, BIRD_TIER_CONFIG["Legendary"]["color"], tp, 1, border_radius=5)
@@ -1791,8 +1903,8 @@ class UIManager:
             surface.blit(dn, dn.get_rect(center=(dx, stage_r.y + 310)))
 
         # --- RIGHT ZONE: GODLY GOLDEN COMMAND DOCK (x=856..1256, y=194..538) ---
-        # 1. PRIMARY GIANT 24K LIQUID-GOLD HERO CTA: PLAY CAMPAIGN!
-        camp_r = pygame.Rect(856, 194, 400, 114)
+        # 1. PRIMARY 24K LIQUID-GOLD HERO CTA: PLAY CAMPAIGN!
+        camp_r = pygame.Rect(856, 194, 400, 86)
         c_hov = camp_r.collidepoint(mouse_pos)
         cr_d = _draw_golden_card(
             surface,
@@ -1803,22 +1915,46 @@ class UIManager:
             hovered=c_hov,
             anim_time=anim_time,
             shine=True,
-            radius=18,
+            radius=16,
             alpha=255,
         )
-        # Sculpted Golden Crown Emblem medallion on left
-        pygame.draw.circle(surface, (86, 46, 6), (cr_d.x + 54, cr_d.centery), 32)
-        pygame.draw.circle(surface, (255, 242, 162), (cr_d.x + 54, cr_d.centery), 32, 3)
-        _draw_golden_crown_icon(surface, cr_d.x + 54, cr_d.centery + 2, scale=1.22)
-        ct1 = render_outlined_text("PLAY CAMPAIGN", get_font(28, bold=True), WHITE, outline_color=(72, 36, 4), outline_width=3)
-        surface.blit(ct1, (cr_d.x + 100, cr_d.y + 22))
-        draw_star(surface, cr_d.x + 110, cr_d.y + 76, 9.0, filled=True)
-        ct2 = render_outlined_text(f"500 Levels  •  {total_stars}/{max_stars} Stars", get_font(14, bold=True), (255, 248, 214), outline_color=(64, 32, 4), outline_width=1)
-        surface.blit(ct2, (cr_d.x + 126, cr_d.y + 66))
+        pygame.draw.circle(surface, (86, 46, 6), (cr_d.x + 48, cr_d.centery), 27)
+        pygame.draw.circle(surface, (255, 242, 162), (cr_d.x + 48, cr_d.centery), 27, 2)
+        _draw_golden_crown_icon(surface, cr_d.x + 48, cr_d.centery + 1, scale=1.02)
+        ct1 = render_outlined_text("PLAY CAMPAIGN", get_font(25, bold=True), WHITE, outline_color=(72, 36, 4), outline_width=3)
+        surface.blit(ct1, (cr_d.x + 88, cr_d.y + 13))
+        draw_star(surface, cr_d.x + 96, cr_d.y + 58, 7.5, filled=True)
+        ct2 = render_outlined_text(f"500 Levels  •  {total_stars}/{max_stars} Stars", get_font(13, bold=True), (255, 248, 214), outline_color=(64, 32, 4), outline_width=1)
+        surface.blit(ct2, (cr_d.x + 110, cr_d.y + 50))
         buttons.append(Button(camp_r, "", action="campaign_map"))
 
-        # 2. SECONDARY ROYAL AMETHYST-GOLD CTA: ENDLESS SIEGE!
-        end_r = pygame.Rect(856, 322, 400, 88)
+        # 2. CRIMSON-OBSIDIAN & GOLD CTA: ENDLESS 100-BOSS RAID (Boss ONLY • 100E + 5,000G / Boss!)
+        raid_r = pygame.Rect(856, 288, 400, 80)
+        rd_hov = raid_r.collidepoint(mouse_pos)
+        rr_d = _draw_golden_card(
+            surface,
+            raid_r,
+            (188, 30, 52),
+            (84, 10, 26),
+            border_col=(255, 198, 72),
+            hovered=rd_hov,
+            anim_time=anim_time + 0.4,
+            shine=True,
+            radius=15,
+        )
+        pygame.draw.circle(surface, (42, 8, 16), (rr_d.x + 46, rr_d.centery), 25)
+        pygame.draw.circle(surface, (255, 148, 68), (rr_d.x + 46, rr_d.centery), 25, 2)
+        raid_did = boss_raid_best_stage % len(BOSS_DESIGNS)
+        draw_boss_pig_artwork(surface, rr_d.x + 46, rr_d.centery + 1, 15.5, boss_design_id=raid_did, anim_phase=anim_time * 1.8, enraged=True)
+        rt1 = render_outlined_text("BOSS RAID (100+)", get_font(22, bold=True), (255, 224, 118), outline_color=(36, 4, 10), outline_width=3)
+        rsub = f"Boss Only • +100E +5kG • Best Lv.{boss_raid_best_stage}" if boss_raid_best_stage > 0 else "100+ Endless Bosses • +100E +5,000G / Boss!"
+        rt2 = get_font(12, bold=True).render(rsub, True, (255, 226, 222))
+        surface.blit(rt1, (rr_d.x + 84, rr_d.y + 13))
+        surface.blit(rt2, (rr_d.x + 84, rr_d.y + 47))
+        buttons.append(Button(raid_r, "", action="open_boss_raid"))
+
+        # 3. SECONDARY ROYAL AMETHYST-GOLD CTA: ENDLESS SIEGE!
+        end_r = pygame.Rect(856, 376, 400, 74)
         en_hov = end_r.collidepoint(mouse_pos)
         er_d = _draw_golden_card(
             surface,
@@ -1829,26 +1965,24 @@ class UIManager:
             hovered=en_hov,
             anim_time=anim_time + 0.8,
             shine=True,
-            radius=16,
+            radius=15,
         )
-        # Castle / Siege Crest Medallion on left
-        pygame.draw.circle(surface, (36, 14, 68), (er_d.x + 48, er_d.centery), 26)
-        pygame.draw.circle(surface, GOLD, (er_d.x + 48, er_d.centery), 26, 2)
-        # Mini golden fortress tower silhouette inside emblem
-        tx_e, ty_e = er_d.x + 48, er_d.centery
-        pygame.draw.rect(surface, GOLD, (tx_e - 12, ty_e - 6, 24, 18), border_radius=2)
-        for mx_e in (-12, -3, 6):
-            pygame.draw.rect(surface, (255, 244, 168), (tx_e + mx_e, ty_e - 13, 6, 8))
-        pygame.draw.rect(surface, (36, 14, 68), (tx_e - 4, ty_e + 2, 8, 10), border_radius=3)
-        et1 = render_outlined_text("ENDLESS SIEGE", get_font(23, bold=True), WHITE, outline_color=(28, 10, 56), outline_width=3)
-        esub = f"Unlimited Waves  •  Best W{endless_best_wave}" if endless_best_wave > 0 else "80 Walls  •  Boss Raids + Chests!"
-        et2 = get_font(13, bold=True).render(esub, True, (242, 224, 255))
-        surface.blit(et1, (er_d.x + 88, er_d.y + 16))
-        surface.blit(et2, (er_d.x + 88, er_d.y + 52))
+        pygame.draw.circle(surface, (36, 14, 68), (er_d.x + 46, er_d.centery), 23)
+        pygame.draw.circle(surface, GOLD, (er_d.x + 46, er_d.centery), 23, 2)
+        tx_e, ty_e = er_d.x + 46, er_d.centery
+        pygame.draw.rect(surface, GOLD, (tx_e - 10, ty_e - 5, 20, 15), border_radius=2)
+        for mx_e in (-10, -2, 6):
+            pygame.draw.rect(surface, (255, 244, 168), (tx_e + mx_e, ty_e - 11, 5, 7))
+        pygame.draw.rect(surface, (36, 14, 68), (tx_e - 3, ty_e + 2, 6, 8), border_radius=2)
+        et1 = render_outlined_text("ENDLESS SIEGE", get_font(21, bold=True), WHITE, outline_color=(28, 10, 56), outline_width=2)
+        esub = f"Unlimited Waves  •  Best W{endless_best_wave}" if endless_best_wave > 0 else "80 Walls  •  Mini-Bosses + Chests!"
+        et2 = get_font(12, bold=True).render(esub, True, (242, 224, 255))
+        surface.blit(et1, (er_d.x + 84, er_d.y + 12))
+        surface.blit(et2, (er_d.x + 84, er_d.y + 43))
         buttons.append(Button(end_r, "", action="open_endless_select"))
 
-        # 3. TWIN GILDED FEATURE CARDS: COSMIC SHOP & 56-BIRD GUIDE!
-        shop_r = pygame.Rect(856, 424, 193, 114)
+        # 4. TWIN GILDED FEATURE CARDS: COSMIC SHOP & 56-BIRD GUIDE!
+        shop_r = pygame.Rect(856, 458, 194, 80)
         sh_hov = shop_r.collidepoint(mouse_pos)
         sr_d = _draw_golden_card(
             surface,
@@ -1858,17 +1992,17 @@ class UIManager:
             border_col=GOLD,
             hovered=sh_hov,
             anim_time=anim_time,
-            radius=16,
+            radius=14,
         )
-        draw_gold_coin(surface, sr_d.centerx - 16, sr_d.y + 32, radius=13.0, anim_time=anim_time)
-        draw_emerald_gem(surface, sr_d.centerx + 16, sr_d.y + 32, radius=13.0, anim_time=anim_time)
-        sh1 = render_outlined_text("COSMIC SHOP", get_font(19, bold=True), (255, 236, 138), outline_color=(10, 32, 20), outline_width=2)
-        sh2 = get_font(11, bold=True).render("50 Slings • Potions • Wheel", True, (224, 252, 234))
-        surface.blit(sh1, sh1.get_rect(center=(sr_d.centerx, sr_d.y + 68)))
-        surface.blit(sh2, sh2.get_rect(center=(sr_d.centerx, sr_d.y + 92)))
+        draw_gold_coin(surface, sr_d.centerx - 14, sr_d.y + 20, radius=10.0, anim_time=anim_time)
+        draw_emerald_gem(surface, sr_d.centerx + 14, sr_d.y + 20, radius=10.0, anim_time=anim_time)
+        sh1 = render_outlined_text("COSMIC SHOP", get_font(17, bold=True), (255, 236, 138), outline_color=(10, 32, 20), outline_width=2)
+        sh2 = get_font(10, bold=True).render("50 Slings • 14 Potions • Wheel", True, (224, 252, 234))
+        surface.blit(sh1, sh1.get_rect(center=(sr_d.centerx, sr_d.y + 46)))
+        surface.blit(sh2, sh2.get_rect(center=(sr_d.centerx, sr_d.y + 66)))
         buttons.append(Button(shop_r, "", action="open_shop"))
 
-        guide_r = pygame.Rect(1063, 424, 193, 114)
+        guide_r = pygame.Rect(1062, 458, 194, 80)
         gd_hov = guide_r.collidepoint(mouse_pos)
         gr_d = _draw_golden_card(
             surface,
@@ -1878,13 +2012,13 @@ class UIManager:
             border_col=GOLD,
             hovered=gd_hov,
             anim_time=anim_time,
-            radius=16,
+            radius=14,
         )
-        draw_star(surface, gr_d.centerx, gr_d.y + 32, 15.0, filled=True)
-        gd1 = render_outlined_text(f"{len(BIRD_ORDER)}-BIRD GUIDE", get_font(18, bold=True), WHITE, outline_color=(12, 24, 54), outline_width=2)
-        gd2 = get_font(11, bold=True).render("Inspect All Bird Skills", True, (212, 236, 255))
-        surface.blit(gd1, gd1.get_rect(center=(gr_d.centerx, gr_d.y + 68)))
-        surface.blit(gd2, gd2.get_rect(center=(gr_d.centerx, gr_d.y + 92)))
+        draw_star(surface, gr_d.centerx, gr_d.y + 20, 11.5, filled=True)
+        gd1 = render_outlined_text(f"{len(BIRD_ORDER)}-BIRD GUIDE", get_font(16, bold=True), WHITE, outline_color=(12, 24, 54), outline_width=2)
+        gd2 = get_font(10, bold=True).render("Inspect All Bird Skills", True, (212, 236, 255))
+        surface.blit(gd1, gd1.get_rect(center=(gr_d.centerx, gr_d.y + 46)))
+        surface.blit(gd2, gd2.get_rect(center=(gr_d.centerx, gr_d.y + 66)))
         buttons.append(Button(guide_r, "", action="guide"))
 
         # ------------------------------------------------------------------
@@ -2033,6 +2167,24 @@ class UIManager:
                 )
                 sub_txt = f"W#{wd_id} {wd_name} • Armor {dur_w:.2f}x > Pwr {pwr_w:.2f}x • {tpigs} Pigs  •  Budget: {max_points} PTS (No Duplicates)"
                 sub_col = (224, 232, 248)
+        elif selector_mode == "boss_raid":
+            b_did = (max(1, wave) - 1) % len(BOSS_DESIGNS)
+            asc = (max(1, wave) - 1) // len(BOSS_DESIGNS)
+            bcfg = get_boss_design(b_did)
+            bhp = int(get_boss_raid_hp(wave))
+            r_arm = round(1.0 / max(0.25, get_boss_raid_armor_mult(wave)), 2)
+            cx_hdr = SCREEN_WIDTH // 2 - 58 if allow_wave_pick else SCREEN_WIDTH // 2
+            draw_godly_backdrop(surface, anim_time, accent=(255, 76, 86), ray_center=(cx_hdr, 56), stars=26, darkness=214)
+            self.sel_back_btn.label = "< BACK"
+            asc_s = f" (ASC {asc + 1})" if asc > 0 else ""
+            hdr = render_outlined_text(
+                f"BOSS RAID LV.{wave} — BOSS #{b_did + 1}/100: {bcfg['name'].upper()}{asc_s}",
+                get_font(19, bold=True),
+                (255, 132, 98),
+                outline_width=2,
+            )
+            sub_txt = f"BOSS ONLY (No Walls/Minions) • {bhp:,} HP • Armor {r_arm:.2f}x • +100E +5,000G • Budget: {max_points} PTS"
+            sub_col = (255, 224, 132)
         else:
             era_name, _, _, _ = get_wave_era(wave)
             is_boss_w = (wave % 10 == 0)
@@ -2047,16 +2199,16 @@ class UIManager:
             draw_godly_backdrop(surface, anim_time, accent=bd_acc, ray_center=(cx_hdr, 56), stars=24, darkness=210)
             self.sel_back_btn.label = "< BACK"
             if is_boss_w:
-                b_did = ((max(1, wave // 10) - 1) * 2) % len(BOSS_DESIGNS)
+                b_did = (((max(1, wave // 10) - 1) * 2) * 11) % len(BOSS_DESIGNS)
                 bcfg = get_boss_design(b_did)
-                bhp = int(get_boss_hp(wave))
+                bhp = int(get_boss_hp(wave, is_endless=True))
                 hdr = render_outlined_text(f"ENDLESS W{wave} BOSS RAID — {bcfg['name'].upper()}!", get_font(20, bold=True), (255, 132, 98), outline_width=2)
                 sub_txt = f"Colossal Boss #{b_did + 1}/100: {bhp:,} HP + Escorts & Royal Chest  •  Budget: {max_points} PTS (No Duplicates)"
                 sub_col = (255, 224, 132)
             elif is_mb_w:
-                mb_did = (max(0, wave // 10) * 2 + 1) % len(BOSS_DESIGNS)
+                mb_did = ((max(0, wave // 10) * 2 + 1) * 11) % len(BOSS_DESIGNS)
                 mb_cfg = get_boss_design(mb_did)
-                mhp = int(get_miniboss_hp(wave))
+                mhp = int(get_miniboss_hp(wave, is_endless=True))
                 hdr = render_outlined_text(f"ENDLESS W{wave} MINI-BOSS: {mb_cfg['miniboss_name'].upper()} • W#{wd_id} {wd['name']}", get_font(18, bold=True), GOLD, outline_width=2)
                 sub_txt = f"Mini-Boss ({mhp:,} HP) + {max(1, tpigs - 1)} Pigs • Armor {dur_w:.2f}x  •  Budget: {max_points} PTS (No Duplicates)"
                 sub_col = (232, 238, 252)
@@ -2073,11 +2225,16 @@ class UIManager:
         surface.blit(hdr, hdr.get_rect(center=(cx_hdr, 24)))
         surface.blit(sub, sub.get_rect(center=(cx_hdr, 50)))
 
-        # Unlimited Wave Step Controls (-5 / WAVE X (+25) / +5) in Endless mode
+        # Unlimited Wave / Boss Raid Stage Step Controls
         if allow_wave_pick and not is_camp:
-            w_prev = Button(pygame.Rect(SCREEN_WIDTH - 246, 16, 48, 36), "-5", color=(112, 62, 178), font_size=16, action="sel_wave_prev")
-            w_lbl = Button(pygame.Rect(SCREEN_WIDTH - 194, 16, 108, 36), f"WAVE {wave}", color=(72, 48, 122), font_size=15, action="sel_wave_jump25", shine=True)
-            w_next = Button(pygame.Rect(SCREEN_WIDTH - 82, 16, 48, 36), "+5", color=(112, 62, 178), font_size=16, action="sel_wave_next")
+            if selector_mode == "boss_raid":
+                w_prev = Button(pygame.Rect(SCREEN_WIDTH - 246, 16, 48, 36), "-1", color=(168, 38, 56), font_size=16, action="sel_wave_prev")
+                w_lbl = Button(pygame.Rect(SCREEN_WIDTH - 194, 16, 108, 36), f"LV.{wave} (+10)", color=(112, 24, 42), font_size=13, action="sel_wave_jump25", shine=True)
+                w_next = Button(pygame.Rect(SCREEN_WIDTH - 82, 16, 48, 36), "+1", color=(168, 38, 56), font_size=16, action="sel_wave_next")
+            else:
+                w_prev = Button(pygame.Rect(SCREEN_WIDTH - 246, 16, 48, 36), "-5", color=(112, 62, 178), font_size=16, action="sel_wave_prev")
+                w_lbl = Button(pygame.Rect(SCREEN_WIDTH - 194, 16, 108, 36), f"WAVE {wave}", color=(72, 48, 122), font_size=15, action="sel_wave_jump25", shine=True)
+                w_next = Button(pygame.Rect(SCREEN_WIDTH - 82, 16, 48, 36), "+5", color=(112, 62, 178), font_size=16, action="sel_wave_next")
             for wb in (w_prev, w_lbl, w_next):
                 wb.draw(surface, mouse_pos, anim_time=anim_time)
                 buttons.append(wb)
@@ -2148,7 +2305,9 @@ class UIManager:
 
         self.sel_random_btn.draw(surface, mouse_pos, anim_time=anim_time)
         self.sel_clear_btn.draw(surface, mouse_pos, anim_time=anim_time)
-        if is_camp and campaign_level is not None:
+        if selector_mode == "boss_raid":
+            self.sel_launch_btn.label = f"RAID LV.{wave}!" if selected_squad else "AUTO RAID!"
+        elif is_camp and campaign_level is not None:
             self.sel_launch_btn.label = f"PLAY LVL {campaign_level.number}!" if selected_squad else "AUTO PLAY!"
         else:
             self.sel_launch_btn.label = f"PLAY WAVE {wave}!" if selected_squad else "AUTO PLAY!"
@@ -2479,11 +2638,13 @@ class UIManager:
         mouse_pos: tuple[int, int],
         page: int = 0,
         anim_time: float = 0.0,
+        max_unlocked_level: int | None = None,
     ) -> list[Button]:
-        """GODLY GOLDEN 500-LEVEL CAMPAIGN CHRONICLE MAP WITH ANIMATED JOURNEY PATH!"""
+        """GODLY GOLDEN 500-LEVEL CAMPAIGN CHRONICLE MAP WITH STRICT SEQUENTIAL PROGRESSION LOCKS!"""
         draw_godly_backdrop(surface, anim_time, accent=GOLD, ray_center=(640, 62), stars=28, darkness=204)
 
         total_levels = len(levels)
+        max_unl = int(max_unlocked_level) if max_unlocked_level is not None else min(total_levels, (max(best_stars.keys()) if best_stars else 0) + 1)
         total_pages = max(1, (total_levels + 9) // 10)
         page_idx = max(0, min(total_pages - 1, int(page)))
         start_idx = page_idx * 10
@@ -2531,8 +2692,10 @@ class UIManager:
             row = local_i // 5
             col = local_i % 5
             rect = pygame.Rect(start_x + col * (card_w + gap_x), start_y + row * (card_h + gap_y), card_w, card_h)
-            hovered = rect.collidepoint(mouse_pos)
-            buttons.append(Button(rect, "", action=f"level:{idx}"))
+            is_locked_lvl = lvl.number > max_unl
+            hovered = (not is_locked_lvl) and rect.collidepoint(mouse_pos)
+            if not is_locked_lvl:
+                buttons.append(Button(rect, "", action=f"level:{idx}"))
 
             is_boss = bool(lvl.is_boss_level)
             is_mb = bool(lvl.is_miniboss_level)
@@ -2660,6 +2823,21 @@ class UIManager:
                 wd_lbl = f"BOSS CHEST • W#{lvl.wall_design_id}" if is_mb else f"W#{lvl.wall_design_id}: {lvl.wall_design_name[:18]}"
                 th = get_font(11, bold=True).render(wd_lbl, True, (255, 214, 118) if is_mb else (178, 218, 250))
                 surface.blit(th, th.get_rect(center=(draw_r.centerx, draw_r.y + 196)))
+
+            if is_locked_lvl:
+                lk_s = pygame.Surface((draw_r.w, draw_r.h), pygame.SRCALPHA)
+                pygame.draw.rect(lk_s, (10, 10, 22, 178), (0, 0, draw_r.w, draw_r.h), border_radius=15)
+                surface.blit(lk_s, draw_r.topleft)
+                # Crisp padlock icon in center
+                lx, ly = draw_r.centerx, draw_r.centery - 10
+                pygame.draw.arc(surface, (196, 206, 232), (lx - 13, ly - 24, 26, 24), 0.0, math.pi, 4)
+                pygame.draw.rect(surface, (62, 68, 96), (lx - 18, ly - 10, 36, 28), border_radius=6)
+                pygame.draw.rect(surface, (196, 206, 232), (lx - 18, ly - 10, 36, 28), 2, border_radius=6)
+                pygame.draw.circle(surface, GOLD, (lx, ly + 3), 4)
+                l_t1 = render_outlined_text("LOCKED", get_font(15, bold=True), (255, 138, 138), outline_width=1)
+                l_t2 = get_font(11, bold=True).render(f"PASS LVL {lvl.number - 1} FIRST", True, (218, 226, 246))
+                surface.blit(l_t1, l_t1.get_rect(center=(draw_r.centerx, ly + 36)))
+                surface.blit(l_t2, l_t2.get_rect(center=(draw_r.centerx, ly + 56)))
 
         # Bottom Forged Gold Pagination Controls
         cx = SCREEN_WIDTH // 2
@@ -2827,34 +3005,207 @@ class UIManager:
         mouse_pos: tuple[int, int],
         anim_time: float = 0.0,
         is_fullscreen: bool = False,
+        graphics_quality: str = DEFAULT_GRAPHICS_QUALITY,
+        fps: float = 60.0,
+        frame_ms: float = 16.6,
     ) -> list[Button]:
-        """GODLY GOLDEN SANCTUARY PAUSE DIALOG!"""
+        """GODLY GOLDEN SANCTUARY PAUSE DIALOG WITH 4-TIER GRAPHICS SELECTOR & LIVE FPS!"""
         draw_godly_backdrop(surface, anim_time, accent=GOLD, ray_center=(SCREEN_WIDTH // 2, 240), stars=20, darkness=176, rays=True)
 
-        panel = pygame.Rect(SCREEN_WIDTH // 2 - 216, 124, 432, 434)
+        cx = SCREEN_WIDTH // 2
+        panel = pygame.Rect(cx - 228, 96, 456, 514)
         _draw_golden_card(surface, panel, (28, 22, 48), (14, 10, 26), border_col=GOLD, hovered=False, anim_time=anim_time, radius=20, alpha=240)
         _draw_golden_corner_filigree(surface, panel, color=GOLD, size=16)
 
         # Floating Golden Crown Medallion crest atop the Pause Sanctuary!
-        draw_rotating_halo(surface, SCREEN_WIDTH // 2, 122, 30, color=GOLD, anim_time=anim_time, spokes=10, speed=0.9)
-        pygame.draw.circle(surface, (36, 22, 12), (SCREEN_WIDTH // 2, 122), 24)
-        pygame.draw.circle(surface, GOLD, (SCREEN_WIDTH // 2, 122), 24, 2)
-        _draw_golden_crown_icon(surface, SCREEN_WIDTH // 2, 124, scale=0.92)
+        draw_rotating_halo(surface, cx, 94, 28, color=GOLD, anim_time=anim_time, spokes=10, speed=0.9)
+        pygame.draw.circle(surface, (36, 22, 12), (cx, 94), 22)
+        pygame.draw.circle(surface, GOLD, (cx, 94), 22, 2)
+        _draw_golden_crown_icon(surface, cx, 96, scale=0.86)
 
-        hdr = render_outlined_text("PAUSED", get_font(32, bold=True), GOLD, outline_color=(24, 14, 6), outline_width=3)
+        hdr = render_outlined_text("PAUSED", get_font(30, bold=True), GOLD, outline_color=(24, 14, 6), outline_width=3)
         sub_str = f"Endless • {level.name}" if mode == "endless" else f"Level {level.number}: {level.name}"
-        sub = get_font(13, bold=True).render(sub_str, True, (232, 236, 248))
-        surface.blit(hdr, hdr.get_rect(center=(SCREEN_WIDTH // 2, 168)))
-        surface.blit(sub, sub.get_rect(center=(SCREEN_WIDTH // 2, 198)))
+        sub = get_font(12, bold=True).render(sub_str, True, (232, 236, 248))
+        surface.blit(hdr, hdr.get_rect(center=(cx, 138)))
+        surface.blit(sub, sub.get_rect(center=(cx, 166)))
+
+        # 4-Tier Graphics Quality Selector Row + Live FPS Readout inside Pause Sanctuary!
+        fps_i = max(0, int(round(fps)))
+        fps_col = (96, 255, 168) if fps_i >= 52 else ((255, 214, 78) if fps_i >= 35 else (255, 96, 108))
+        g_lbl = get_font(11, bold=True).render("GRAPHICS QUALITY", True, (214, 224, 246))
+        f_lbl = render_outlined_text(f"{fps_i} FPS • {frame_ms:.1f}ms", get_font(11, bold=True), fps_col, outline_width=1)
+        surface.blit(g_lbl, (panel.x + 26, 184))
+        surface.blit(f_lbl, (panel.right - 26 - f_lbl.get_width(), 184))
+
+        gfx_btns: list[Button] = []
+        row_x = panel.x + 24
+        row_w = panel.w - 48
+        gap_g = 6
+        bw = (row_w - gap_g * 3) // 4
+        for gi, qkey in enumerate(GRAPHICS_QUALITIES):
+            qcfg = GRAPHICS_QUALITY_CFG[qkey]
+            qcol = qcfg["color"]
+            is_sel = (qkey == graphics_quality)
+            qr = pygame.Rect(row_x + gi * (bw + gap_g), 204, bw, 34)
+            q_hov = qr.collidepoint(mouse_pos)
+            _draw_golden_card(
+                surface,
+                qr,
+                (int(qcol[0] * 0.34), int(qcol[1] * 0.34), int(qcol[2] * 0.34)) if is_sel else (34, 30, 54),
+                (int(qcol[0] * 0.16), int(qcol[1] * 0.16), int(qcol[2] * 0.16)) if is_sel else (18, 16, 32),
+                border_col=WHITE if (is_sel or q_hov) else qcol,
+                hovered=q_hov,
+                anim_time=anim_time + gi * 0.25,
+                shine=is_sel,
+                radius=9,
+                alpha=244 if is_sel else 212,
+            )
+            qt = render_outlined_text(qcfg["label"], get_font(10 if qkey == "ultra" else 11, bold=True), qcol if is_sel else (218, 224, 240), outline_width=1)
+            surface.blit(qt, qt.get_rect(center=(qr.centerx, qr.centery - (1 if q_hov else 0))))
+            gfx_btns.append(Button(qr, "", action=f"set_graphics:{qkey}"))
 
         self.pause_buttons[0].shine = True
         self.pause_buttons[1].label = "WINDOWED  (F11)" if is_fullscreen else "FULLSCREEN  (F11)"
         self.pause_buttons[1].color = (38, 138, 178) if is_fullscreen else (54, 96, 162)
         self.pause_buttons[2].shine = True
         self.pause_buttons[5].label = "EDIT BIRD SQUAD"
-        for btn in self.pause_buttons:
+        for bi, btn in enumerate(self.pause_buttons):
+            btn.rect = pygame.Rect(cx - 144, 250 + bi * 49, 288, 40)
             btn.draw(surface, mouse_pos, anim_time=anim_time)
-        return list(self.pause_buttons)
+        return gfx_btns + list(self.pause_buttons)
+
+    def draw_potion_bag_overlay(
+        self,
+        surface: pygame.Surface,
+        potions: dict[str, int],
+        active_potions: set[str],
+        bag_filter: str,
+        bag_page: int,
+        anim_time: float,
+        mouse_pos: tuple[int, int],
+    ) -> list[Button]:
+        """GODLY IN-GAME POTION BAG OVERLAY — displays ALL owned Buff & Debuff Potions with 1-click USE!"""
+        draw_godly_backdrop(surface, anim_time, accent=GOLD, ray_center=(SCREEN_WIDTH // 2, 180), stars=18, darkness=188, rays=True)
+        buttons: list[Button] = []
+
+        panel = pygame.Rect(88, 56, SCREEN_WIDTH - 176, SCREEN_HEIGHT - 112)
+        _draw_golden_card(surface, panel, (26, 22, 48), (14, 10, 26), border_col=GOLD, hovered=False, anim_time=anim_time, radius=20, alpha=244)
+        _draw_golden_corner_filigree(surface, panel, color=GOLD, size=18)
+
+        owned_all = [p for p in POTIONS if int(potions.get(p["key"], 0)) > 0]
+        owned_buffs = [p for p in owned_all if p["kind"] == "BUFF"]
+        owned_debuffs = [p for p in owned_all if p["kind"] == "DEBUFF"]
+        total_qty = sum(int(potions.get(p["key"], 0)) for p in owned_all)
+
+        hdr = render_outlined_text(f"COSMIC POTION BAG  ({len(owned_all)} TYPES • {total_qty} OWNED)", get_font(24, bold=True), GOLD, outline_width=2)
+        surface.blit(hdr, (panel.x + 26, panel.y + 18))
+
+        close_b = Button(pygame.Rect(panel.right - 146, panel.y + 16, 122, 36), "CLOSE [B]", color=(164, 52, 62), font_size=14, action="toggle_potion_bag")
+        close_b.draw(surface, mouse_pos, anim_time=anim_time)
+        buttons.append(close_b)
+
+        # Filter Tabs: ALL OWNED | BUFF POTIONS | DEBUFF POTIONS
+        flt = bag_filter if bag_filter in ("all", "BUFF", "DEBUFF") else "all"
+        tab_defs = [
+            ("all",    f"ALL OWNED ({len(owned_all)})",     GOLD),
+            ("BUFF",   f"BUFF POTIONS ({len(owned_buffs)})", (118, 248, 168)),
+            ("DEBUFF", f"DEBUFF POTIONS ({len(owned_debuffs)})", (255, 162, 78)),
+        ]
+        for ti, (tkey, tlbl, tcol) in enumerate(tab_defs):
+            tr = pygame.Rect(panel.x + 26 + ti * 232, panel.y + 64, 220, 34)
+            is_sel = (tkey == flt)
+            t_hov = tr.collidepoint(mouse_pos)
+            _draw_golden_card(
+                surface,
+                tr,
+                (64, 48, 22) if is_sel else (34, 28, 56),
+                (32, 22, 10) if is_sel else (18, 14, 34),
+                border_col=WHITE if (is_sel or t_hov) else tcol,
+                hovered=t_hov,
+                anim_time=anim_time,
+                shine=is_sel,
+                radius=10,
+                alpha=242,
+            )
+            tt = render_outlined_text(tlbl, get_font(12, bold=True), WHITE if is_sel else tcol, outline_width=1)
+            surface.blit(tt, tt.get_rect(center=tr.center))
+            buttons.append(Button(tr, "", action=f"bag_filter:{tkey}"))
+
+        # Filtered list & pagination (3x3 = 9 owned potions per page)
+        shown = owned_all if flt == "all" else (owned_buffs if flt == "BUFF" else owned_debuffs)
+        per_pg = 9
+        num_pages = max(1, (len(shown) + per_pg - 1) // per_pg)
+        p_idx = int(bag_page) % num_pages
+        pg_items = shown[p_idx * per_pg : (p_idx + 1) * per_pg]
+
+        if not pg_items:
+            em1 = render_outlined_text("YOUR POTION BAG IS EMPTY!", get_font(24, bold=True), (255, 206, 128), outline_width=2)
+            em2 = get_font(14, bold=True).render("Buy Buff & Debuff Potions (200 total!) in the Cosmic Shop or win them from Mystery Card Pulls!", True, (206, 222, 248))
+            surface.blit(em1, em1.get_rect(center=(panel.centerx, panel.centery - 18)))
+            surface.blit(em2, em2.get_rect(center=(panel.centerx, panel.centery + 18)))
+        else:
+            cols = 3
+            cw = (panel.w - 76) // cols
+            ch = 132
+            gx, gy = 12, 12
+            x0 = panel.x + 26
+            y0 = panel.y + 112
+            for idx, pot in enumerate(pg_items):
+                r_i, c_i = idx // cols, idx % cols
+                cr = pygame.Rect(x0 + c_i * (cw + gx), y0 + r_i * (ch + gy), cw, ch)
+                pkey = pot["key"]
+                qty = int(potions.get(pkey, 0))
+                is_act = pkey in active_potions
+                c_hov = cr.collidepoint(mouse_pos)
+                _draw_golden_card(
+                    surface,
+                    cr,
+                    (54, 42, 22) if is_act else (34, 28, 56),
+                    (28, 20, 10) if is_act else (18, 14, 34),
+                    border_col=GOLD if is_act else (WHITE if c_hov else pot["color"]),
+                    hovered=c_hov,
+                    anim_time=anim_time + idx * 0.25,
+                    shine=is_act,
+                    radius=12,
+                    alpha=242,
+                )
+                draw_potion_flask(surface, cr.x + 34, cr.centery, pkey, radius=21.0, anim_time=anim_time + idx * 0.4)
+                nm = render_outlined_text(pot["name"][:22], get_font(13, bold=True), pot["glow"], outline_width=1)
+                surface.blit(nm, (cr.x + 66, cr.y + 10))
+                # Qty + Kind pill
+                qp = pygame.Rect(cr.right - 68, cr.y + 8, 60, 20)
+                pygame.draw.rect(surface, (28, 92, 58) if pot["kind"] == "BUFF" else (112, 42, 62), qp, border_radius=6)
+                pygame.draw.rect(surface, GOLD, qp, 1, border_radius=6)
+                qt = get_font(11, bold=True).render(f"x{qty}", True, WHITE)
+                surface.blit(qt, qt.get_rect(center=qp.center))
+
+                sub_s = get_font(11, bold=True).render(f"{pot['kind']} • {pot['short']}", True, (226, 238, 255))
+                surface.blit(sub_s, (cr.x + 66, cr.y + 34))
+                desc_s = get_font(10, bold=False).render(pot["desc"][:46] + ("..." if len(pot["desc"]) > 46 else ""), True, (192, 208, 234))
+                surface.blit(desc_s, (cr.x + 66, cr.y + 54))
+
+                ub = Button(
+                    pygame.Rect(cr.x + 66, cr.bottom - 38, cr.w - 78, 28),
+                    "ACTIVE!" if is_act else f"USE POTION ({qty} LEFT)",
+                    color=(186, 134, 24) if is_act else ((38, 164, 92) if pot["kind"] == "BUFF" else (196, 86, 38)),
+                    font_size=11,
+                    action=f"use_potion:{pkey}",
+                    shine=(not is_act),
+                )
+                ub.draw(surface, mouse_pos, anim_time=anim_time)
+                buttons.append(ub)
+
+        # Bottom Pagination Controls for Bag
+        nav_y = panel.bottom - 50
+        p_prev = Button(pygame.Rect(panel.x + 26, nav_y, 118, 36), "< PREV", color=(68, 76, 118), font_size=14, action="bag_prev")
+        p_next = Button(pygame.Rect(panel.right - 144, nav_y, 118, 36), "NEXT >", color=(68, 76, 118), font_size=14, action="bag_next")
+        p_prev.draw(surface, mouse_pos, anim_time=anim_time)
+        p_next.draw(surface, mouse_pos, anim_time=anim_time)
+        buttons.extend([p_prev, p_next])
+        pg_t = render_outlined_text(f"PAGE {p_idx + 1} / {num_pages}", get_font(15, bold=True), GOLD, outline_width=1)
+        surface.blit(pg_t, pg_t.get_rect(center=(panel.centerx, nav_y + 18)))
+
+        return buttons
 
     def draw_victory_screen(
         self,
@@ -2874,6 +3225,7 @@ class UIManager:
         emeralds_earned: int = 0,
         chest_opened: bool = False,
         star_tasks: list[dict] | None = None,
+        already_claimed: bool = False,
     ) -> list[Button]:
         """GODLY GOLDEN VICTORY CELEBRATION WITH ANIMATED SUNBURST, BOUNCING STARS & LOOT VAULT!"""
         v_acc = (224, 148, 255) if (mode == "endless" and not level.is_boss_level) else GOLD
@@ -2980,12 +3332,17 @@ class UIManager:
             radius=12,
             alpha=244,
         )
-        r_tag = "BOSS CHEST LOOT:" if chest_opened else "REWARDS EARNED:"
-        surface.blit(get_font(13, bold=True).render(r_tag, True, GOLD if chest_opened else (216, 234, 250)), (rew_r.x + 16, rew_r.y + 13))
-        draw_gold_coin(surface, rew_r.x + 196, rew_r.centery, radius=10.0, anim_time=elapsed)
-        surface.blit(render_outlined_text(f"+{gold_earned:,} G", get_font(15, bold=True), GOLD, outline_width=1), (rew_r.x + 212, rew_r.y + 11))
-        draw_emerald_gem(surface, rew_r.x + 346, rew_r.centery, radius=10.0, anim_time=elapsed)
-        surface.blit(render_outlined_text(f"+{emeralds_earned:,} EMERALD", get_font(15, bold=True), (96, 255, 174), outline_width=1), (rew_r.x + 362, rew_r.y + 11))
+        if already_claimed:
+            cl_txt = render_outlined_text("ALREADY FINISHED — REWARDS ALREADY CLAIMED (+0 G / +0 EMERALD)", get_font(12, bold=True), (192, 206, 232), outline_width=1)
+            surface.blit(cl_txt, cl_txt.get_rect(center=rew_r.center))
+        else:
+            r_tag = "BOSS CHEST LOOT:" if chest_opened else "REWARDS EARNED:"
+            surface.blit(get_font(12, bold=True).render(r_tag, True, GOLD if chest_opened else (216, 234, 250)), (rew_r.x + 14, rew_r.y + 14))
+            draw_gold_coin(surface, rew_r.x + 162, rew_r.centery, radius=9.5, anim_time=elapsed)
+            surface.blit(render_outlined_text(f"+{gold_earned:,} G", get_font(15, bold=True), GOLD, outline_width=1), (rew_r.x + 176, rew_r.y + 11))
+            draw_emerald_gem(surface, rew_r.x + 286, rew_r.centery, radius=9.5, anim_time=elapsed)
+            em_lbl = f"+{emeralds_earned:,} EMERALD  ({stars}* = +{stars * 5}E)"
+            surface.blit(render_outlined_text(em_lbl, get_font(13, bold=True), (96, 255, 174), outline_width=1), (rew_r.x + 300, rew_r.y + 12))
 
         if mode == "endless":
             self.victory_buttons[0].label = f"WAVE {level.number + 1} (N)"

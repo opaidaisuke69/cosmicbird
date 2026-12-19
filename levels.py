@@ -22,7 +22,9 @@ from challenges import (
     get_challenge_for_level,
 )
 from constants import (
+    DEFAULT_GRAPHICS_QUALITY,
     GOLD,
+    GRAPHICS_QUALITIES,
     GROUND_Y,
     MATERIALS,
     PIG_TYPES,
@@ -36,6 +38,8 @@ from constants import (
 )
 from entities import Block, BossChest, Pig
 from shop_data import (
+    BOSS_RAID_EMERALD_REWARD,
+    BOSS_RAID_GOLD_REWARD,
     LIMITED_CHARACTER_KEYS,
     POTION_ORDER,
     STARTER_EMERALDS,
@@ -114,16 +118,52 @@ def get_pig_hp_scale(level_num: int) -> float:
     return round(4.25 + math.log1p((w - 60) * 0.075) * 2.10, 2)
 
 
-def get_boss_hp(level_num: int) -> float:
-    """Enhanced massive escalating HP for every 10th-level Colossal Boss (Lv 10, 20, 30, ..., 500, ... ∞)."""
+def get_boss_hp(level_num: int, is_endless: bool = False) -> float:
+    """Enhanced massive escalating HP for every 10th-level Colossal Boss (+35% extra durability on Campaign Bosses!)."""
     stage = max(1, int(level_num) // 10)
-    return float(round(6400.0 * (1.0 + 1.25 * (stage - 1) + 0.32 * ((stage - 1) ** 1.48))))
+    base = 6400.0 * (1.0 + 1.25 * (stage - 1) + 0.32 * ((stage - 1) ** 1.48))
+    if not is_endless:
+        base *= 1.35
+    return float(round(base))
 
 
-def get_miniboss_hp(level_num: int) -> float:
-    """Enhanced escalating HP for every 5th-round Mini-Boss (Lv 5, 15, 25, 35, ...)."""
+def get_miniboss_hp(level_num: int, is_endless: bool = False) -> float:
+    """Enhanced escalating HP for every 5th-round Mini-Boss (+30% extra durability on Campaign Mini-Bosses!)."""
     stage = max(1, (int(level_num) + 5) // 10)
-    return float(round(2450.0 * (1.0 + 0.80 * (stage - 1) + 0.18 * ((stage - 1) ** 1.38))))
+    base = 2450.0 * (1.0 + 0.80 * (stage - 1) + 0.18 * ((stage - 1) ** 1.38))
+    if not is_endless:
+        base *= 1.30
+    return float(round(base))
+
+
+def get_boss_raid_point_budget(stage: int, available_birds: list[str] | None = None) -> int:
+    """Escalating Bird Squad Point Budget for Boss Raid!
+    Starts at 12 pts on Boss #1 and increases steadily as Boss HP & Durability climb."""
+    s = max(1, int(stage))
+    raw = SQUAD_MAX_POINTS + ((s - 1) // 3) * 2
+    budget = min(60, raw)
+    if available_birds:
+        max_avail = sum(get_bird_points(k) for k in dict.fromkeys(available_birds))
+        if max_avail > 0:
+            budget = min(budget, max_avail)
+    return max(SQUAD_MAX_POINTS, int(budget))
+
+
+def get_boss_raid_hp(stage: int) -> float:
+    """Escalating GIGANTIC Boss Raid HP across all 100 Bosses and endlessly past Level 101+!"""
+    s = max(1, int(stage))
+    asc = (s - 1) // len(BOSS_DESIGNS)  # 0 for 1..100, 1 for 101..200, etc.
+    base = 14000.0 * (1.0 + 0.42 * (s - 1) + 0.055 * ((s - 1) ** 1.50))
+    if asc > 0:
+        base *= (1.0 + 0.45 * asc)
+    return float(round(base))
+
+
+def get_boss_raid_armor_mult(stage: int) -> float:
+    """Escalating Gigantic Boss Raid Durability / Armor (lower multiplier = much tougher boss carapace!)."""
+    s = max(1, int(stage))
+    # Starts at 0.78x incoming damage on Boss #1, toughens smoothly down to 0.28x at Boss #100+
+    return round(max(0.28, 0.78 - 0.0052 * (s - 1)), 3)
 
 
 def get_boss_damage_scale(level_num: int, bird_pwr: float) -> float:
@@ -170,6 +210,7 @@ class PigSpec:
     tier: str
     hp_override: float | None = None
     boss_design_id: int = 0
+    radius_override: float | None = None
 
 
 @dataclass
@@ -215,6 +256,8 @@ class Level:
     chapter: str = "Chapter 1"
     castle_era: str = "Outpost"
     is_endless: bool = False
+    is_boss_raid: bool = False
+    raid_armor_mult: float = 1.0
     stories: int = 2
     durability_scale: float = 1.0
     wall_design_id: int = 1
@@ -337,8 +380,11 @@ class Level:
                 boss_level=self.number,
                 pig_hp_scale=self.pig_hp_scale * (1.0 if hp_ov is not None else pig_hp_mult),
                 boss_damage_scale=self.boss_damage_scale,
+                is_endless=self.is_endless,
+                radius_override=p.radius_override,
             )
             pig.enrage_hp_ratio = enrage_ratio
+            pig.raid_armor_mult = float(getattr(self, "raid_armor_mult", 1.0))
             spawned_pigs.append(pig)
         return spawned_blocks, spawned_pigs
 
@@ -373,16 +419,17 @@ class _CastleBuilder:
         tier: str = "minion",
         hp_override: float | None = None,
         boss_design_id: int = 0,
+        radius_override: float | None = None,
     ) -> float:
-        radius = float(PIG_TYPES[tier]["radius"])
-        self.pigs.append(PigSpec(center_x, bottom_y - radius, tier, hp_override=hp_override, boss_design_id=boss_design_id))
+        radius = float(radius_override) if (radius_override is not None and radius_override > 0.0) else float(PIG_TYPES[tier]["radius"])
+        self.pigs.append(PigSpec(center_x, bottom_y - radius, tier, hp_override=hp_override, boss_design_id=boss_design_id, radius_override=radius_override))
         return bottom_y - radius * 2.0
 
     def miniboss(self, center_x: float, bottom_y: float, hp_override: float, boss_design_id: int) -> float:
         return self.pig(center_x, bottom_y, tier="miniboss", hp_override=hp_override, boss_design_id=boss_design_id)
 
-    def boss(self, center_x: float, bottom_y: float, hp_override: float, boss_design_id: int) -> float:
-        return self.pig(center_x, bottom_y, tier="boss", hp_override=hp_override, boss_design_id=boss_design_id)
+    def boss(self, center_x: float, bottom_y: float, hp_override: float, boss_design_id: int, radius_override: float | None = None) -> float:
+        return self.pig(center_x, bottom_y, tier="boss", hp_override=hp_override, boss_design_id=boss_design_id, radius_override=radius_override)
 
     def can_place_pig(self, cx: float, cy: float, radius: float, margin: float = 4.0) -> bool:
         if cx < 820.0 + radius or cx > WORLD_WIDTH - 52.0 - radius:
@@ -406,11 +453,12 @@ class _CastleBuilder:
                 return False
         return True
 
-    def place_miniboss_safely(self, level_num: int) -> int:
+    def place_miniboss_safely(self, level_num: int, is_endless: bool = False) -> int:
         """Place Mini-Boss cleanly on SOLID GROUND strictly OUTSIDE all castle frames (NEVER atop or inside walls!)
         so its heavy body NEVER crushes or destroys any castle frame — plus place its guarded Gold+Emerald Boss Chest!"""
-        m_hp = get_miniboss_hp(level_num)
-        b_did = (max(0, level_num // 10) * 2 + 1) % len(BOSS_DESIGNS)
+        m_hp = get_miniboss_hp(level_num, is_endless=is_endless)
+        # Coprime stride 11 spreads all 100 distinct bosses across diverse factions & 20 Enraged archetypes immediately!
+        b_did = ((max(0, level_num // 10) * 2 + 1) * 11) % len(BOSS_DESIGNS)
         mr = float(PIG_TYPES["miniboss"]["radius"])
         cy_g = float(GROUND_Y) - mr
 
@@ -448,7 +496,7 @@ class _CastleBuilder:
         self.pigs.append(PigSpec(chosen_x, cy_g, "miniboss", hp_override=m_hp, boss_design_id=b_did))
 
         # Place guarded Mini-Boss Treasure Chest cleanly on solid ground beside the Mini-Boss!
-        g_rew, e_rew = compute_boss_chest_rewards(level_num, is_colossal_boss=False)
+        g_rew, e_rew = compute_boss_chest_rewards(level_num, is_colossal_boss=False, is_endless=is_endless)
         chest_x = chosen_x - 86.0 if chosen_x >= 940.0 else chosen_x + 86.0
         # Ensure chest doesn't overlap any block
         for cx_try in (chest_x, chosen_x - 94.0, 836.0, 2318.0):
@@ -780,9 +828,10 @@ def _build_boss_arena_level(
     Colossal Boss + Escort Enemy Army (Helmet, Knight, King & Emperor guards — NOT boss only!) + Royal Boss Vault Chest!"""
     w = max(10, int(level_num))
     stage = max(1, w // 10)
-    boss_did = ((stage - 1) * 2) % len(BOSS_DESIGNS)
+    # Coprime stride 11 visits all 100 unique bosses while guaranteeing every consecutive Colossal Boss is radically different!
+    boss_did = (((stage - 1) * 2) * 11) % len(BOSS_DESIGNS)
     bcfg = get_boss_design(boss_did)
-    boss_hp = get_boss_hp(w)
+    boss_hp = get_boss_hp(w, is_endless=is_endless)
     dur_ref = get_wall_durability_scale(w, is_endless=is_endless)
     bird_pwr = get_bird_damage_scale_for_level(w, dur_ref, is_endless=is_endless)
     boss_dmg_scale = get_boss_damage_scale(w, bird_pwr)
@@ -794,9 +843,9 @@ def _build_boss_arena_level(
     # 1. Colossal Boss commands the center of the open Boss Arena (r=68 -> x=1592..1728 strictly clear!)
     b.boss(1660.0, float(GROUND_Y), hp_override=boss_hp, boss_design_id=boss_did)
 
-    # 2. Royal Boss Vault Chest (Gold + Emerald loot) guarded cleanly behind the Boss Raid!
-    g_rew, e_rew = compute_boss_chest_rewards(w, is_colossal_boss=True)
-    b.chests.append(ChestSpec(2258.0, float(GROUND_Y), is_colossal=True, gold_reward=g_rew, emerald_reward=e_rew))
+    # 2. Royal Boss Vault Chest (Gold + Emerald loot) placed visibly inside the Boss Arena right behind the Boss!
+    g_rew, e_rew = compute_boss_chest_rewards(w, is_colossal_boss=True, is_endless=is_endless)
+    b.chests.append(ChestSpec(1865.0, float(GROUND_Y), is_colossal=True, gold_reward=g_rew, emerald_reward=e_rew))
 
     # 3. Colossal Boss Escort Army (Other Enemies!) — flank watch-pedestals + vanguard & rear royal guards!
     escort_target = min(14, 5 + (stage - 1) * 2)
@@ -1446,10 +1495,10 @@ def _build_fortress_level(
     mb_name = ""
     mb_hp = 0.0
     if is_miniboss_round:
-        mb_did = b.place_miniboss_safely(wave)
+        mb_did = b.place_miniboss_safely(wave, is_endless=is_endless)
         mb_cfg = get_boss_design(mb_did)
         mb_name = str(mb_cfg["miniboss_name"])
-        mb_hp = get_miniboss_hp(wave)
+        mb_hp = get_miniboss_hp(wave, is_endless=is_endless)
 
     # Pack additional companion pigs (+5 per 5-level step) cleanly with zero physics overlaps!
     b.pack_companion_pigs(target_pigs, elite_pig, rng)
@@ -1524,6 +1573,78 @@ def generate_endless_level(
     return _build_fortress_level(w, is_endless=True, custom_birds=custom_birds, bonus_birds=bonus_birds, seed=seed)
 
 
+def generate_boss_raid_level(
+    stage: int,
+    custom_birds: list[str] | None = None,
+) -> Level:
+    """Generate an Endless 100-Boss Raid Arena:
+    - BOSS ONLY (ZERO walls, ZERO other enemies — pure 1vSquad Boss Showdown!)
+    - Cycles all 100 unique Boss designs in order: Boss #1 -> #100 -> loops back to Boss #1 at Level 101+!
+    - Escalating Boss HP, Boss Durability/Armor, AND increasing Bird Squad Point Budget!
+    - Rewards 100 Emeralds + 5,000 Gold per Boss defeated!"""
+    s = max(1, int(stage))
+    boss_did = (s - 1) % len(BOSS_DESIGNS)
+    asc = (s - 1) // len(BOSS_DESIGNS)
+    bcfg = get_boss_design(boss_did)
+    boss_hp = get_boss_raid_hp(s)
+    raid_armor = get_boss_raid_armor_mult(s)
+    dur_display = round(1.0 / max(0.25, raid_armor), 2)
+    bird_pwr = round(1.0 + 0.08 * (s - 1), 2)
+    boss_dmg_scale = round(max(bird_pwr, (boss_hp / 3600.0) * 0.56), 2)
+
+    b = _CastleBuilder()
+    # Pure GIGANTIC Boss-Only Arena: Colossal Titan Boss (radius=112px -> 224px towering giant!) + Raid Vault Chest behind!
+    b.boss(1600.0, float(GROUND_Y), hp_override=boss_hp, boss_design_id=boss_did, radius_override=112.0)
+    chest_gold = int(round(BOSS_RAID_GOLD_REWARD * 0.60))        # 3,000 G (+ 2,000 G on kill = 5,000 G)
+    chest_em = int(round(BOSS_RAID_EMERALD_REWARD * 0.60))       # 60 E (+ 40 E on kill = 100 E)
+    b.chests.append(ChestSpec(1945.0, float(GROUND_Y), is_colossal=True, gold_reward=chest_gold, emerald_reward=chest_em))
+
+    # Cosmetic flanking war-banners on the arena floor (wide clearance for gigantic raid titan!)
+    b.banner(1300.0, float(GROUND_Y), color=bcfg["aura_color"], pole_h=86.0)
+    b.banner(2050.0, float(GROUND_Y), color=bcfg["aura_color"], pole_h=86.0)
+
+    themes = ["volcano", "fortress", "royal", "frost", "sunset"]
+    theme = themes[boss_did % len(themes)]
+    raid_budget = get_boss_raid_point_budget(s)
+    non_collab_pool = [k for k in BIRD_ORDER if k not in LIMITED_CHARACTER_KEYS]
+    if custom_birds:
+        birds = list(dict.fromkeys(custom_birds))
+    else:
+        birds = build_random_squad_for_budget(raid_budget, non_collab_pool, rng=random.Random(s * 8819))
+
+    asc_tag = f" (Ascension {asc + 1})" if asc > 0 else ""
+    lvl_name = f"Raid Lv.{s}: {bcfg['name']}{asc_tag}"
+    sub = f"Boss #{boss_did + 1}/100 • {int(boss_hp):,} HP • Armor {dur_display:.2f}x • +100E +5,000G"
+    return Level(
+        number=s,
+        name=lvl_name,
+        subtitle=sub,
+        theme=theme,
+        chapter=f"Boss Raid #{boss_did + 1}/100",
+        castle_era=f"Boss Raid Lv.{s}",
+        is_endless=False,
+        is_boss_raid=True,
+        raid_armor_mult=raid_armor,
+        stories=1,
+        durability_scale=dur_display,
+        wall_design_id=1,
+        wall_design_name="Boss Raid Arena",
+        is_boss_level=True,
+        is_miniboss_level=False,
+        boss_design_id=boss_did,
+        boss_name=str(bcfg["name"]),
+        boss_hp=boss_hp,
+        pig_hp_scale=1.0,
+        boss_damage_scale=boss_dmg_scale,
+        birds=birds,
+        blocks=[],
+        pigs=b.pigs,
+        banners=b.banners,
+        chests=b.chests,
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, [], len(birds), level_num=s * 10),
+    )
+
+
 # ======================================================================
 # SAVE / LOAD PROGRESSION
 # ======================================================================
@@ -1538,51 +1659,67 @@ _LEGACY_BIRD_MAP: dict[str, str] = {
 }
 
 
+SAVE_SCHEMA_VERSION: int = 2
+
+
 def get_fresh_save_data() -> dict:
-    """Return a clean brand-new zero-score save profile (all 6 Collab Birds owned by default, 12-pt starter squad)."""
+    """Return a clean brand-new zero-score save profile (Collab Birds start LOCKED — win via 0.5% Emerald Wheel!)."""
     default_potions = {k: (1 if k in ("fury_elixir", "armor_shatter") else 0) for k in POTION_ORDER}
-    all_collabs = list(LIMITED_CHARACTER_KEYS)
     return {
+        "save_schema_version": SAVE_SCHEMA_VERSION,
         "campaign_stars": {},
         "campaign_scores": {},
+        "campaign_claimed_levels": [],
+        "endless_claimed_waves": [],
+        "campaign_claimed_bosses": [],
+        "endless_claimed_bosses": [],
+        "boss_raid_claimed_stages": [],
+        "boss_raid_best_stage": 0,
         "endless_best_wave": 0,
         "endless_best_score": 0,
-        "campaign_squad": ["gojo", "aether", "silver"],  # 5 + 4 + 3 = 12 pts, zero duplicates!
-        "endless_squad": ["gojo", "aether", "silver"],   # 5 + 4 + 3 = 12 pts, zero duplicates!
+        "campaign_squad": ["solaris", "aether", "silver"],   # 5 + 4 + 3 = 12 pts, non-collab starter squad!
+        "endless_squad": ["solaris", "aether", "silver"],    # 5 + 4 + 3 = 12 pts, non-collab starter squad!
+        "boss_raid_squad": ["solaris", "aether", "silver"],  # 5 + 4 + 3 = 12 pts, scales up with Boss Raid level!
         "gold": STARTER_GOLD,
         "emeralds": STARTER_EMERALDS,
         "owned_slingshots": ["royal_oak"],
         "equipped_slingshot": "royal_oak",
         "potions": dict(default_potions),
-        "unlocked_limited": list(all_collabs),
+        "unlocked_limited": [],
         "campaign_champion": None,
         "wheel_spins": 0,
+        "pity_counter": 0,
+        "collab_selector_tickets": 0,
         "fullscreen": False,
+        "graphics_quality": DEFAULT_GRAPHICS_QUALITY,
     }
 
 
 def load_save_data() -> dict:
     default = get_fresh_save_data()
     default_potions = default["potions"]
-    all_collabs = list(LIMITED_CHARACTER_KEYS)
     try:
         if os.path.exists(SAVE_PATH):
             with open(SAVE_PATH, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-            saved_unl = [k for k in raw.get("unlocked_limited", []) if k in LIMITED_CHARACTER_KEYS]
-            unlocked_lim = list(saved_unl)
-            for ck in all_collabs:
-                if ck not in unlocked_lim:
-                    unlocked_lim.append(ck)
+            schema_ver = int(raw.get("save_schema_version", 1))
+            if schema_ver < SAVE_SCHEMA_VERSION:
+                # Migrate legacy saves that auto-unlocked all 6 Collab Birds -> start unowned!
+                unlocked_lim: list[str] = []
+            else:
+                unlocked_lim = [k for k in raw.get("unlocked_limited", []) if k in LIMITED_CHARACTER_KEYS]
 
             avail_all = [k for k in BIRD_ORDER if k not in LIMITED_CHARACTER_KEYS or k in unlocked_lim]
 
-            def _dedup_valid(raw_list: list) -> list[str]:
+            def _dedup_valid(raw_list: list, budget: int = SQUAD_MAX_POINTS) -> list[str]:
                 mapped = [_LEGACY_BIRD_MAP.get(k, k) for k in raw_list]
-                return sanitize_squad_for_budget(mapped, SQUAD_MAX_POINTS, avail_all)
+                return sanitize_squad_for_budget(mapped, budget, avail_all)
 
             endless_sq = _dedup_valid(raw.get("endless_squad", default["endless_squad"]))
             camp_sq = _dedup_valid(raw.get("campaign_squad", endless_sq or default["campaign_squad"]))
+            raid_best = max(0, int(raw.get("boss_raid_best_stage", 0)))
+            raid_budget = get_boss_raid_point_budget(max(1, raid_best + 1), available_birds=avail_all)
+            raid_sq = _dedup_valid(raw.get("boss_raid_squad", camp_sq or default["boss_raid_squad"]), budget=raid_budget)
             owned_sl = [k for k in raw.get("owned_slingshots", ["royal_oak"]) if k in SLINGSHOT_SKIN_BY_KEY]
             if "royal_oak" not in owned_sl:
                 owned_sl.insert(0, "royal_oak")
@@ -1594,13 +1731,27 @@ def load_save_data() -> dict:
             champ = raw.get("campaign_champion", None)
             if champ not in unlocked_lim:
                 champ = None
+            c_stars = {int(k): int(v) for k, v in raw.get("campaign_stars", {}).items()}
+            c_claimed = sorted({int(x) for x in raw.get("campaign_claimed_levels", [])} | set(c_stars.keys()))
+            e_claimed = sorted({int(x) for x in raw.get("endless_claimed_waves", [])})
+            cb_claimed = sorted({int(x) for x in raw.get("campaign_claimed_bosses", [])} | set(c_claimed))
+            eb_claimed = sorted({int(x) for x in raw.get("endless_claimed_bosses", [])} | set(e_claimed))
+            br_claimed = sorted({int(x) for x in raw.get("boss_raid_claimed_stages", [])})
             return {
-                "campaign_stars": {int(k): int(v) for k, v in raw.get("campaign_stars", {}).items()},
+                "save_schema_version": SAVE_SCHEMA_VERSION,
+                "campaign_stars": c_stars,
                 "campaign_scores": {int(k): int(v) for k, v in raw.get("campaign_scores", {}).items()},
+                "campaign_claimed_levels": c_claimed,
+                "endless_claimed_waves": e_claimed,
+                "campaign_claimed_bosses": cb_claimed,
+                "endless_claimed_bosses": eb_claimed,
+                "boss_raid_claimed_stages": br_claimed,
+                "boss_raid_best_stage": raid_best,
                 "endless_best_wave": int(raw.get("endless_best_wave", 0)),
                 "endless_best_score": int(raw.get("endless_best_score", 0)),
                 "campaign_squad": camp_sq if camp_sq else list(default["campaign_squad"]),
                 "endless_squad": endless_sq if endless_sq else list(default["endless_squad"]),
+                "boss_raid_squad": raid_sq if raid_sq else list(default["boss_raid_squad"]),
                 "gold": max(0, int(raw.get("gold", STARTER_GOLD))),
                 "emeralds": max(0, int(raw.get("emeralds", STARTER_EMERALDS))),
                 "owned_slingshots": owned_sl,
@@ -1609,7 +1760,14 @@ def load_save_data() -> dict:
                 "unlocked_limited": unlocked_lim,
                 "campaign_champion": champ,
                 "wheel_spins": max(0, int(raw.get("wheel_spins", 0))),
+                "pity_counter": max(0, int(raw.get("pity_counter", 0))),
+                "collab_selector_tickets": max(0, int(raw.get("collab_selector_tickets", 0))),
                 "fullscreen": bool(raw.get("fullscreen", False)),
+                "graphics_quality": (
+                    str(raw.get("graphics_quality", DEFAULT_GRAPHICS_QUALITY)).lower()
+                    if str(raw.get("graphics_quality", DEFAULT_GRAPHICS_QUALITY)).lower() in GRAPHICS_QUALITIES
+                    else DEFAULT_GRAPHICS_QUALITY
+                ),
             }
     except Exception:
         pass
@@ -1624,6 +1782,9 @@ def write_save_data(
     endless_squad: list[str] | None = None,
     *,
     campaign_squad: list[str] | None = None,
+    boss_raid_squad: list[str] | None = None,
+    boss_raid_best_stage: int = 0,
+    boss_raid_claimed_stages: list[int] | set[int] | None = None,
     gold: int = STARTER_GOLD,
     emeralds: int = STARTER_EMERALDS,
     owned_slingshots: list[str] | None = None,
@@ -1632,15 +1793,30 @@ def write_save_data(
     unlocked_limited: list[str] | None = None,
     campaign_champion: str | None = None,
     wheel_spins: int = 0,
+    pity_counter: int = 0,
+    collab_selector_tickets: int = 0,
     fullscreen: bool = False,
+    campaign_claimed_levels: list[int] | set[int] | None = None,
+    endless_claimed_waves: list[int] | set[int] | None = None,
+    campaign_claimed_bosses: list[int] | set[int] | None = None,
+    endless_claimed_bosses: list[int] | set[int] | None = None,
+    graphics_quality: str = DEFAULT_GRAPHICS_QUALITY,
 ) -> None:
     payload = {
+        "save_schema_version": SAVE_SCHEMA_VERSION,
         "campaign_stars": {str(k): v for k, v in campaign_stars.items()},
         "campaign_scores": {str(k): v for k, v in campaign_scores.items()},
+        "campaign_claimed_levels": sorted(int(x) for x in (campaign_claimed_levels or ())),
+        "endless_claimed_waves": sorted(int(x) for x in (endless_claimed_waves or ())),
+        "campaign_claimed_bosses": sorted(int(x) for x in (campaign_claimed_bosses or ())),
+        "endless_claimed_bosses": sorted(int(x) for x in (endless_claimed_bosses or ())),
+        "boss_raid_claimed_stages": sorted(int(x) for x in (boss_raid_claimed_stages or ())),
+        "boss_raid_best_stage": max(0, int(boss_raid_best_stage)),
         "endless_best_wave": int(endless_best_wave),
         "endless_best_score": int(endless_best_score),
         "campaign_squad": list(dict.fromkeys(campaign_squad)) if campaign_squad else [],
         "endless_squad": list(dict.fromkeys(endless_squad)) if endless_squad else [],
+        "boss_raid_squad": list(dict.fromkeys(boss_raid_squad)) if boss_raid_squad else [],
         "gold": max(0, int(gold)),
         "emeralds": max(0, int(emeralds)),
         "owned_slingshots": list(owned_slingshots) if owned_slingshots else ["royal_oak"],
@@ -1649,7 +1825,10 @@ def write_save_data(
         "unlocked_limited": list(unlocked_limited) if unlocked_limited else [],
         "campaign_champion": campaign_champion,
         "wheel_spins": max(0, int(wheel_spins)),
+        "pity_counter": max(0, int(pity_counter)),
+        "collab_selector_tickets": max(0, int(collab_selector_tickets)),
         "fullscreen": bool(fullscreen),
+        "graphics_quality": str(graphics_quality or DEFAULT_GRAPHICS_QUALITY).lower(),
     }
     try:
         os.makedirs(os.path.dirname(SAVE_PATH), exist_ok=True)

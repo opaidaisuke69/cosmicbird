@@ -1077,12 +1077,15 @@ class Pig:
         boss_level: int = 1,
         pig_hp_scale: float = 1.0,
         boss_damage_scale: float = 1.0,
+        is_endless: bool = False,
+        radius_override: float | None = None,
     ) -> None:
         self.space = space
         self.tier = tier
         self.cfg = PIG_TYPES[tier]
         self.is_boss = tier == "boss"
         self.is_miniboss = tier == "miniboss"
+        self.is_endless = bool(is_endless)
         self.boss_design_id = int(boss_design_id) % len(BOSS_DESIGNS)
         self.boss_level = max(1, int(boss_level))
         self.boss_damage_scale = max(1.0, float(boss_damage_scale))
@@ -1103,7 +1106,7 @@ class Pig:
             self.enrage_form_name = ""
             self.enrage_aura_color = (255, 36, 58)
             self.enrage_core_color = (255, 206, 78)
-        self.radius = float(self.cfg["radius"])
+        self.radius = float(radius_override) if (radius_override is not None and radius_override > 0.0) else float(self.cfg["radius"])
         self.alive = True
         self.hit_flash = 0.0
         self.frost_timer = 0.0
@@ -1125,14 +1128,18 @@ class Pig:
         self._boss_idle_reset: float = 0.0
 
         mass = float(self.cfg["mass"])
-        # Infinite rotational inertia locks upright stance so enemies NEVER roll like balls off ledges or ground!
-        moment = float("inf")
+        if self.is_boss or self.is_miniboss:
+            # Keep Colossal Bosses & Mini-Bosses solidly upright so heavy Mini-Bosses never crush castle frames!
+            moment = float("inf")
+        else:
+            # Restored classic rolling circular physics for all regular enemies!
+            moment = pymunk.moment_for_circle(mass, 0.0, self.radius)
         self.body = pymunk.Body(mass, moment)
         self.body.position = (x, y)
 
         self.shape = pymunk.Circle(self.body, self.radius)
-        self.shape.friction = 1.65 if (self.is_boss or self.is_miniboss) else 1.45
-        self.shape.elasticity = 0.04
+        self.shape.friction = 1.55 if (self.is_boss or self.is_miniboss) else 0.68
+        self.shape.elasticity = 0.05 if (self.is_boss or self.is_miniboss) else 0.18
         self.shape.collision_type = COLLISION_PIG
         self.shape.entity = self  # type: ignore[attr-defined]
 
@@ -1144,6 +1151,7 @@ class Pig:
             self.max_hp = float(self.cfg["hp"]) * max(1.0, float(pig_hp_scale))
         self.hp = self.max_hp
         self.hp_trail = self.max_hp
+        self.raid_armor_mult: float = 1.0
         self.score_value = int(self.cfg["score"]) * (max(1, self.boss_level // 10) if self.is_boss else 1)
 
     @property
@@ -1190,12 +1198,22 @@ class Pig:
         dmg = float(amount) * (1.45 if self.venom_cursed else 1.0)
         if self.shielded_by_pylon:
             dmg *= 0.65
-        # Enhanced natural armor durability on higher-tier Evil War-Boar enemies!
+        # Enhanced natural armor durability on higher-tier Evil War-Boar enemies & Campaign Bosses!
         if not raw_percent and not (self.is_boss or self.is_miniboss):
             _tier_armor = {"helmet": 0.90, "knight": 0.82, "king": 0.76, "emperor": 0.70}
             dmg *= _tier_armor.get(self.tier, 1.0)
+        if (self.is_boss or self.is_miniboss) and not self.is_endless:
+            # Extra Campaign Boss & Mini-Boss natural armored carapace!
+            dmg *= 0.84 if self.is_boss else 0.88
+        if (not raw_percent) and getattr(self, "raid_armor_mult", 1.0) < 0.999:
+            # Escalating Gigantic Boss Raid Durability / Carapace Armor (higher raid stage = tougher boss!)
+            dmg *= max(0.24, float(self.raid_armor_mult))
         if self.enraged and (self.is_boss or self.is_miniboss):
-            dmg *= 0.84
+            # Heavy Phase-2 Enrage Armor (extra fortified on Campaign Bosses & Mini-Bosses!)
+            if not self.is_endless:
+                dmg *= 0.58 if self.is_boss else 0.64
+            else:
+                dmg *= 0.66 if self.is_boss else 0.72
         if self.is_boss:
             # Strategic Boss Armor (NO zero-damage hard wall!):
             # - Scales flat raw bird/debris hits so ALL 56 birds contribute meaningfully.
@@ -1232,6 +1250,10 @@ class Pig:
         if (self.is_boss or self.is_miniboss) and (not self.enraged) and 0.0 < self.hp <= self.max_hp * self.enrage_hp_ratio:
             self.enraged = True
             self._just_enraged = True
+            # Phase-2 Enrage Durability Surge: fortify Boss with extra enraged armor-shield HP on awakening!
+            shield_pct = (0.18 if self.is_boss else 0.15) if not self.is_endless else (0.12 if self.is_boss else 0.10)
+            self.hp = min(self.max_hp * 0.72, self.hp + self.max_hp * shield_pct)
+            self.hp_trail = max(self.hp_trail, self.hp)
         if self.hp <= 0.0:
             self.hp = 0.0
             return True
@@ -1276,17 +1298,6 @@ class Pig:
                 if abs(vx) < 8.0:
                     vx = 0.0
                 self.body.velocity = (vx, vy)
-        elif self.bubble_timer <= 0.0 and self.anti_grav_timer <= 0.0 and not self.barrier_suspended:
-            # Planted stance anti-roll & anti-slide brake for ALL regular enemies resting on ledges/ground!
-            if abs(vx) > 2.5 and abs(vy) < 46.0:
-                if abs(vx) < 135.0:
-                    vx = vx * (0.74 ** (dt * 60.0))
-                    if abs(vx) < 9.0:
-                        vx = 0.0
-                    self.body.velocity = (vx, vy)
-                else:
-                    # High-speed knockback still flies & skids naturally, then brakes cleanly upright!
-                    self.body.velocity = (vx * (0.94 ** (dt * 60.0)), vy)
         if self.bubble_timer > 0.0:
             self.bubble_timer = max(0.0, self.bubble_timer - dt)
             self.bubble_phase += dt * 3.2
@@ -5976,21 +5987,37 @@ class YamiDarkMagicEffect:
         if is_pig and (getattr(entity, "is_boss", False) or getattr(entity, "is_miniboss", False)):
             return
         ex, ey = float(entity.body.position.x), float(entity.body.position.y)  # type: ignore[attr-defined]
+        was_pylon = (not is_pig) and bool(getattr(entity, "is_shield_pylon", False))
         entity.remove_from_space()  # type: ignore[attr-defined]
         score_val = int(getattr(entity, "score_value", 0))
-        game.score += score_val  # type: ignore[attr-defined]
+        bounty = float(getattr(game, "_challenge_score_mult", 1.0))
+        if hasattr(game, "_register_combo_hit"):
+            mult = float(game._register_combo_hit(ex, ey, is_pig=is_pig))  # type: ignore[attr-defined]
+        else:
+            mult = 1.0
+        award_sc = int(round(score_val * mult * bounty))
+        game.score += award_sc  # type: ignore[attr-defined]
         self.devoured_count += 1
-        self.devoured_score += score_val
+        self.devoured_score += award_sc
         if is_pig:
+            game.level_shot_kills = int(getattr(game, "level_shot_kills", 0)) + 1  # type: ignore[attr-defined]
+            game.level_max_shot_kills = max(int(getattr(game, "level_max_shot_kills", 0)), int(game.level_shot_kills))  # type: ignore[attr-defined]
             if entity in game.pigs:  # type: ignore[attr-defined]
                 game.pigs.remove(entity)  # type: ignore[attr-defined]
             if self.devoured_count % 2 == 1:
-                game.particles.spawn_yami_void_swallow(ex, ey, radius=float(entity.radius) * 1.35)  # type: ignore[attr-defined]
+                game.particles.spawn_yami_void_swallow(ex, ey, radius=float(entity.radius) * 1.45)  # type: ignore[attr-defined]
         else:
+            game.level_blocks_destroyed = int(getattr(game, "level_blocks_destroyed", 0)) + 1  # type: ignore[attr-defined]
             if entity in game.blocks:  # type: ignore[attr-defined]
                 game.blocks.remove(entity)  # type: ignore[attr-defined]
+            if was_pylon:
+                game.level_pylons_broken = int(getattr(game, "level_pylons_broken", 0)) + 1  # type: ignore[attr-defined]
+                rem_pyl = sum(1 for b in game.blocks if b.alive and getattr(b, "is_shield_pylon", False))  # type: ignore[attr-defined]
+                if rem_pyl == 0:
+                    for p in game.pigs:  # type: ignore[attr-defined]
+                        p.shielded_by_pylon = False
             if self.devoured_count % 3 == 1:
-                game.particles.spawn_yami_void_swallow(ex, ey, radius=20.0)  # type: ignore[attr-defined]
+                game.particles.spawn_yami_void_swallow(ex, ey, radius=22.0)  # type: ignore[attr-defined]
 
     def _rift_y_at(self, wx: float, slope: float | None = None) -> float:
         sl = self.rift_slope if slope is None else slope
@@ -6456,18 +6483,18 @@ class YamiDarkMagicEffect:
                 game.particles.spawn_ring(self.vortex_x, self.vortex_y, 320.0, (148, 88, 255), duration=0.52, width=10, fill_alpha=78)  # type: ignore[attr-defined]
                 game.particles.spawn_text(self.vortex_x, self.vortex_y - 110.0, "MANA ZONE: BLACK MOON!", (208, 156, 255), size=30, duration=1.55)  # type: ignore[attr-defined]
 
-            # EXACT 5.00 SECONDS OF HYPNOTIC ANIME BLACK HOLE EVERYTHING-VACUUM (t_act: 0.30s -> 5.30s)!
+            # HIGH-VELOCITY RELATIVISTIC BLACK HOLE VACUUM (t_act: 0.30s -> 5.30s) — violently rips enemies & walls straight into the singularity!
             if self.vacuum_start_t <= t_act <= self.vacuum_end_t:
                 self.pull_sfx_timer -= dt
                 if not self.pull_sfx_played or self.pull_sfx_timer <= 0.0:
                     self.pull_sfx_played = True
-                    self.pull_sfx_timer = 1.48
-                    game.sounds.play("yami_black_hole_pull", volume=0.92, cooldown=0.0)  # type: ignore[attr-defined]
+                    self.pull_sfx_timer = 1.35
+                    game.sounds.play("yami_black_hole_pull", volume=0.95, cooldown=0.0)  # type: ignore[attr-defined]
                 vac_prog = min(1.0, (t_act - self.vacuum_start_t) / max(0.01, self.vacuum_duration))
-                game.particles.add_shake(2.6 + 3.2 * vac_prog)  # type: ignore[attr-defined]
+                game.particles.add_shake(3.4 + 4.2 * vac_prog)  # type: ignore[attr-defined]
 
                 vx_c, vy_c = self.vortex_x, self.vortex_y
-                pull_boost = 0.48 + 0.90 * (vac_prog ** 0.85)
+                pull_boost = 0.78 + 0.92 * (vac_prog ** 0.82)
 
                 for blk in list(game.blocks):  # type: ignore[attr-defined]
                     if not blk.alive:
@@ -6475,54 +6502,74 @@ class YamiDarkMagicEffect:
                     bx, by = float(blk.body.position.x), float(blk.body.position.y)
                     dx, dy = vx_c - bx, vy_c - by
                     dist = math.hypot(dx, dy)
-                    if dist < 68.0:
+                    if dist < 80.0:
                         self._swallow_entity_into_void(blk, False, game)
                         continue
                     nx, ny = dx / max(1.0, dist), dy / max(1.0, dist)
                     tx, ty = -ny, nx
-                    inward_spd = min(295.0, (78.0 + max(0.0, 920.0 - dist) * 0.14) * pull_boost)
-                    swirl_spd = min(175.0, (120.0 + 55.0 * (1.0 - vac_prog)) * (1.0 - min(0.68, dist / 1200.0)))
+                    inward_spd = min(520.0, (215.0 + max(0.0, 1200.0 - dist) * 0.24) * pull_boost)
+                    swirl_spd = min(195.0, (145.0 + 45.0 * (1.0 - vac_prog)) * (1.0 - min(0.70, dist / 1350.0)))
                     blk.body.activate()
-                    blend = min(1.0, dt * (1.5 + 1.8 * vac_prog))
+                    blk.body.apply_force_at_world_point((0.0, -GRAVITY * blk.body.mass * 0.92), blk.body.position)
+                    blend = min(1.0, dt * (4.2 + 4.0 * vac_prog))
                     cur_vx, cur_vy = float(blk.body.velocity.x), float(blk.body.velocity.y)
                     tgt_vx = nx * inward_spd + tx * swirl_spd
-                    tgt_vy = ny * inward_spd + ty * swirl_spd - 22.0
+                    tgt_vy = ny * inward_spd + ty * swirl_spd - 30.0
                     blk.body.velocity = (cur_vx + (tgt_vx - cur_vx) * blend, cur_vy + (tgt_vy - cur_vy) * blend)
-                    blk.body.angular_velocity = max(-4.2, min(4.2, float(blk.body.angular_velocity) + 2.4 * dt))
-                    if dist < 152.0:
+                    blk.body.angular_velocity = max(-5.6, min(5.6, float(blk.body.angular_velocity) + 4.0 * dt))
+                    if dist < 175.0:
                         eff_mult = max(0.25, blk.cfg["damage_scale"] * blk.level_damage_boost)
-                        if blk.take_damage((blk.max_hp * 0.42 * dt) / eff_mult):
+                        if blk.take_damage((blk.max_hp * 0.62 * dt) / eff_mult):
                             self._swallow_entity_into_void(blk, False, game)
 
                 for pig in list(game.pigs):  # type: ignore[attr-defined]
                     if not pig.alive:
                         continue
-                    if getattr(pig, "is_boss", False) or getattr(pig, "is_miniboss", False):
-                        continue
                     px, py = float(pig.body.position.x), float(pig.body.position.y)
                     dx, dy = vx_c - px, vy_c - py
                     dist = math.hypot(dx, dy)
+                    # Vanish-Immune Bosses & Mini-Bosses resist being vanished, but suffer crushing dark gravity damage!
+                    if getattr(pig, "is_boss", False) or getattr(pig, "is_miniboss", False):
+                        if dist < 560.0:
+                            pig.panic = True
+                            boss_dps = pig.max_hp * (0.048 if getattr(pig, "is_boss", False) else 0.082)
+                            if pig.take_damage(boss_dps * dt, raw_percent=True):
+                                game._destroy_pig(pig)  # type: ignore[attr-defined]
+                        continue
                     pig.panic = True
                     pig.barrier_suspended = False
-                    if dist < 70.0:
+                    if dist < 86.0:
                         self._swallow_entity_into_void(pig, True, game)
                         continue
                     nx, ny = dx / max(1.0, dist), dy / max(1.0, dist)
                     tx, ty = -ny, nx
-                    inward_spd = min(315.0, (86.0 + max(0.0, 940.0 - dist) * 0.16) * pull_boost)
-                    swirl_spd = min(185.0, (128.0 + 55.0 * (1.0 - vac_prog)) * (1.0 - min(0.68, dist / 1200.0)))
+                    # Steady hypnotic anime Black Hole suction (lifts cleanly against gravity & pulls steadily into the core!)
+                    inward_spd = min(585.0, (250.0 + max(0.0, 1250.0 - dist) * 0.28) * pull_boost)
+                    swirl_spd = min(210.0, (155.0 + 48.0 * (1.0 - vac_prog)) * (1.0 - min(0.70, dist / 1350.0)))
                     pig.body.activate()
-                    blend = min(1.0, dt * (1.6 + 1.9 * vac_prog))
+                    pig.body.apply_force_at_world_point((0.0, -GRAVITY * pig.body.mass * 1.04), pig.body.position)
+                    blend = min(1.0, dt * (4.8 + 4.4 * vac_prog))
                     cur_vx, cur_vy = float(pig.body.velocity.x), float(pig.body.velocity.y)
                     tgt_vx = nx * inward_spd + tx * swirl_spd
-                    tgt_vy = ny * inward_spd + ty * swirl_spd - 24.0
+                    tgt_vy = ny * inward_spd + ty * swirl_spd - 34.0
                     pig.body.velocity = (cur_vx + (tgt_vx - cur_vx) * blend, cur_vy + (tgt_vy - cur_vy) * blend)
-                    pig.body.angular_velocity = max(-4.8, min(4.8, float(pig.body.angular_velocity) + 2.8 * dt))
-                    if dist < 152.0:
-                        if pig.take_damage(pig.max_hp * 0.38 * dt):
+                    # Gentle anti-snag lift if trapped under rubble so pigs still glide smoothly into the Black Hole!
+                    if abs(cur_vx) < 85.0 and abs(cur_vy) < 85.0 and dist > 96.0:
+                        step_d = min(dist - 82.0, 115.0 * dt * pull_boost)
+                        pig.body.position = (px + nx * step_d, py + ny * step_d)
+                    pig.body.angular_velocity = max(-6.8, min(6.8, float(pig.body.angular_velocity) + 5.2 * dt))
+                    if dist < 180.0:
+                        if pig.take_damage(pig.max_hp * 0.55 * dt):
                             self._swallow_entity_into_void(pig, True, game)
 
-            # FINAL SINGULARITY IMPLOSION at t_act >= 5.30s (end of exact 5.00s Black Hole!)
+                # If every single block & non-boss pig is already devoured cleanly after 1.1s, jump straight to implosion!
+                rem_nonboss = any(p.alive and not (getattr(p, "is_boss", False) or getattr(p, "is_miniboss", False)) for p in game.pigs)  # type: ignore[attr-defined]
+                rem_blocks = any(b.alive for b in game.blocks)  # type: ignore[attr-defined]
+                if (not rem_nonboss) and (not rem_blocks) and (t_act >= self.vacuum_start_t + 1.10) and not any(p.alive for p in game.pigs):  # type: ignore[attr-defined]
+                    self.vacuum_end_t = min(self.vacuum_end_t, t_act)
+                    self.duration = min(self.duration, self.elapsed + 0.65)
+
+            # FINAL SINGULARITY IMPLOSION at end of Black Hole!
             if t_act >= self.vacuum_end_t and not self.implosion_fired:
                 self.implosion_fired = True
                 self.implosion_flash = 0.42
@@ -6542,7 +6589,7 @@ class YamiDarkMagicEffect:
                         continue
                     bx, by = float(blk.body.position.x), float(blk.body.position.y)
                     dist = math.hypot(bx - vx_c, by - vy_c)
-                    if dist < 190.0:
+                    if dist < 240.0:
                         self._swallow_entity_into_void(blk, False, game)
                     else:
                         blk.body.velocity = (float(blk.body.velocity.x) * 0.55, max(120.0, float(blk.body.velocity.y) + 165.0))
@@ -6551,7 +6598,13 @@ class YamiDarkMagicEffect:
                         continue
                     px, py = float(pig.body.position.x), float(pig.body.position.y)
                     dist = math.hypot(px - vx_c, py - vy_c)
-                    if dist < 200.0:
+                    if getattr(pig, "is_boss", False) or getattr(pig, "is_miniboss", False):
+                        if dist < 560.0:
+                            imp_dmg = pig.max_hp * (0.14 if getattr(pig, "is_boss", False) else 0.22)
+                            if pig.take_damage(imp_dmg, raw_percent=True):
+                                game._destroy_pig(pig)  # type: ignore[attr-defined]
+                        continue
+                    if dist < 260.0:
                         self._swallow_entity_into_void(pig, True, game)
                     else:
                         pig.body.velocity = (float(pig.body.velocity.x) * 0.55, max(110.0, float(pig.body.velocity.y) + 150.0))

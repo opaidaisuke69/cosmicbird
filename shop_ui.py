@@ -19,7 +19,10 @@ from constants import (
     render_outlined_text,
 )
 from shop_data import (
+    BUFF_POTIONS,
     COLLAB_CHARACTER_INFO,
+    DEBUFF_POTIONS,
+    GACHA_PITY_MAX,
     POTIONS,
     WHEEL_SEGMENTS,
     WHEEL_SPIN10_COST_EMERALDS,
@@ -36,6 +39,7 @@ from ui import (
     draw_golden_corner_filigree,
     draw_panel,
     draw_rotating_halo,
+    draw_star,
 )
 
 
@@ -92,6 +96,11 @@ def draw_shop_screen(
     shop_flash_msg: str,
     anim_time: float,
     mouse_pos: tuple[int, int],
+    potion_page: int = 0,
+    debuff_page: int = 0,
+    pity_counter: int = 0,
+    collab_selector_tickets: int = 0,
+    pull_cards: list[dict] | None = None,
 ) -> list[Button]:
     """Render the Godly Golden 3-tab Cosmic Shop (50 Slingshots | Buff/Debuff Potions | 0.5% Emerald Collab Wheel)."""
     tab_acc = GOLD if active_tab == "slingshots" else ((82, 248, 162) if active_tab == "potions" else (196, 118, 255))
@@ -110,8 +119,8 @@ def draw_shop_screen(
     # 3 Forged Navigation Tabs centered cleanly!
     tab_specs = [
         ("slingshots", "SLINGSHOTS (50)", (226, 146, 32)),
-        ("potions", "POTIONS (BUFF/DEBUFF)", (48, 172, 98)),
-        ("wheel", "COLLAB WHEEL (0.5%)", (162, 62, 224)),
+        ("potions", f"POTIONS ({len(POTIONS)})", (48, 172, 98)),
+        ("wheel", "CARD PULLS (0.5%)", (162, 62, 224)),
     ]
     tx = 398
     for t_key, t_lbl, t_col in tab_specs:
@@ -281,26 +290,41 @@ def draw_shop_screen(
             buttons.append(pb)
 
     # ==================================================================
-    # TAB 2: POTIONS (PLAYER BUFFS & ENEMY DEBUFFS — BUYABLE WITH GOLD)
+    # TAB 2: POTIONS (100 PLAYER BUFFS + 100 ENEMY DEBUFFS — GOLD!)
     # ==================================================================
     elif active_tab == "potions":
-        buffs = [p for p in POTIONS if p["kind"] == "BUFF"]
-        debuffs = [p for p in POTIONS if p["kind"] == "DEBUFF"]
+        per_pg = 4
+        n_buff_pages = max(1, (len(BUFF_POTIONS) + per_pg - 1) // per_pg)
+        n_debuff_pages = max(1, (len(DEBUFF_POTIONS) + per_pg - 1) // per_pg)
+        bp_idx = int(potion_page) % n_buff_pages
+        dp_idx = int(debuff_page) % n_debuff_pages
+        buffs_page = BUFF_POTIONS[bp_idx * per_pg : (bp_idx + 1) * per_pg]
+        debuffs_page = DEBUFF_POTIONS[dp_idx * per_pg : (dp_idx + 1) * per_pg]
 
-        for col_i, (col_title, col_accent, plist) in enumerate((
-            ("PLAYER BUFF POTIONS (EMPOWER YOUR BIRDS)", (255, 212, 72), buffs),
-            ("ENEMY DEBUFF POTIONS (WEAKEN WALLS, PIGS & BOSSES)", (148, 252, 92), debuffs),
+        for col_i, (col_title, col_accent, plist, act_pfx) in enumerate((
+            (f"BUFF POTIONS ({len(BUFF_POTIONS)} • PG {bp_idx + 1}/{n_buff_pages})", (255, 212, 72), buffs_page, "shop_potion"),
+            (f"DEBUFF POTIONS ({len(DEBUFF_POTIONS)} • PG {dp_idx + 1}/{n_debuff_pages})", (148, 252, 92), debuffs_page, "shop_debuff"),
         )):
             px = 28 + col_i * 622
             panel_r = pygame.Rect(px, 90, 602, 558)
             draw_golden_card(surface, panel_r, (28, 22, 46), (14, 10, 26), border_col=col_accent, hovered=False, anim_time=anim_time, radius=18, alpha=234)
             draw_golden_corner_filigree(surface, panel_r, color=GOLD, size=14)
 
-            ht = render_outlined_text(col_title, get_font(16, bold=True), col_accent, outline_width=2)
-            surface.blit(ht, ht.get_rect(center=(panel_r.centerx, panel_r.y + 24)))
+            ht = render_outlined_text(col_title, get_font(14, bold=True), col_accent, outline_width=2)
+            surface.blit(ht, (panel_r.x + 18, panel_r.y + 15))
+            nav_specs = [
+                ("-5", f"{act_pfx}_prev5", panel_r.right - 206, 44),
+                ("<",  f"{act_pfx}_prev",  panel_r.right - 158, 42),
+                (">",  f"{act_pfx}_next",  panel_r.right - 112, 42),
+                ("+5", f"{act_pfx}_next5", panel_r.right - 66,  48),
+            ]
+            for nlbl, nact, nx, nw in nav_specs:
+                nb = Button(pygame.Rect(nx, panel_r.y + 10, nw, 28), nlbl, color=(68, 76, 118), font_size=11, action=nact)
+                nb.draw(surface, mouse_pos, anim_time=anim_time)
+                buttons.append(nb)
 
             n_cards = max(1, len(plist))
-            gap_y = 8 if n_cards >= 4 else 14
+            gap_y = 8
             card_h = min(150, (panel_r.h - 56 - (n_cards - 1) * gap_y) // n_cards)
             compact = card_h < 130
             for pi, pot in enumerate(plist):
@@ -384,107 +408,171 @@ def draw_shop_screen(
         surface.blit(tt, tt.get_rect(center=tip_r.center))
 
     # ==================================================================
-    # TAB 3: COLLAB BIRDS — 0.5% EMERALD SPIN THE WHEEL!
+    # TAB 3: SURPRISING CARD PULLS (0.5% COLLAB + 250-PULL PITY SELECTOR!)
     # ==================================================================
     else:
-        # Left Panel: GIANT ANIMATED EMERALD COLLAB SPIN WHEEL!
+        # Left Panel: INTERACTIVE MYSTERY CARD PULL BANNER + 250-PULL PITY!
         w_panel = pygame.Rect(26, 88, 596, 610)
-        draw_golden_card(surface, w_panel, (24, 30, 50), (12, 14, 28), border_col=(82, 248, 162), hovered=False, anim_time=anim_time, radius=18, alpha=238)
+        draw_golden_card(surface, w_panel, (24, 22, 52), (12, 10, 28), border_col=(186, 118, 255), hovered=False, anim_time=anim_time, radius=18, alpha=240)
         draw_golden_corner_filigree(surface, w_panel, color=GOLD, size=15)
 
-        wh_t = render_outlined_text("EMERALD COLLAB SPIN WHEEL", get_font(22, bold=True), (112, 255, 178), outline_width=2)
-        ws_t = get_font(13, bold=True).render(
-            f"COLLAB CHARACTER WIN CHANCE: 0.5%  •  Total Spins: {wheel_spins}",
+        wh_t = render_outlined_text("COSMIC MYSTERY CARD PULLS", get_font(21, bold=True), (255, 224, 112), outline_width=2)
+        ws_t = get_font(12, bold=True).render(
+            f"0.5% COLLAB CARD • 250 PULLS = GUARANTEED COLLAB CHOICE!  (Total: {wheel_spins})",
             True,
-            GOLD,
+            (186, 236, 255),
         )
-        surface.blit(wh_t, wh_t.get_rect(center=(w_panel.centerx, w_panel.y + 24)))
-        surface.blit(ws_t, ws_t.get_rect(center=(w_panel.centerx, w_panel.y + 50)))
+        surface.blit(wh_t, wh_t.get_rect(center=(w_panel.centerx, w_panel.y + 22)))
+        surface.blit(ws_t, ws_t.get_rect(center=(w_panel.centerx, w_panel.y + 44)))
 
-        # Draw Beveled 8-Wedge Spinning Wheel!
-        wcx = w_panel.centerx
-        wcy = w_panel.y + 258
-        wr = 178
-        n_seg = len(WHEEL_SEGMENTS)
-        seg_ang = math.tau / n_seg
+        # 250-PULL PITY GAUGE BAR!
+        pity_clamped = max(0, min(GACHA_PITY_MAX, int(pity_counter)))
+        pity_ratio = pity_clamped / float(max(1, GACHA_PITY_MAX))
+        pbar_bg = pygame.Rect(w_panel.x + 22, w_panel.y + 60, w_panel.w - 44, 24)
+        pygame.draw.rect(surface, (18, 16, 36), pbar_bg, border_radius=8)
+        if pity_ratio > 0.0:
+            fw = max(8, int((pbar_bg.w - 4) * pity_ratio))
+            pygame.draw.rect(surface, (238, 168, 36) if collab_selector_tickets == 0 else (72, 246, 152), (pbar_bg.x + 2, pbar_bg.y + 2, fw, pbar_bg.h - 4), border_radius=6)
+        pygame.draw.rect(surface, GOLD, pbar_bg, 2, border_radius=8)
+        pt_str = (
+            f"SELECTOR TICKETS READY: {collab_selector_tickets} — PICK ANY COLLAB BIRD ON RIGHT!"
+            if collab_selector_tickets > 0
+            else f"PITY GUARANTEE:  {pity_clamped} / {GACHA_PITY_MAX}  ({GACHA_PITY_MAX - pity_clamped} pulls to FREE Collab Choice!)"
+        )
+        pt_s = render_outlined_text(pt_str, get_font(11, bold=True), WHITE, outline_width=1)
+        surface.blit(pt_s, pt_s.get_rect(center=pbar_bg.center))
 
-        # Outer glowing halo + heavy gold-obsidian marquee rim
-        glow_s = pygame.Surface((wr * 2 + 56, wr * 2 + 56), pygame.SRCALPHA)
-        gc = wr + 28
-        pygame.draw.circle(glow_s, (72, 252, 156, 46), (gc, gc), wr + 24)
-        pygame.draw.circle(glow_s, (255, 212, 68, 58), (gc, gc), wr + 14)
-        surface.blit(glow_s, (wcx - gc, wcy - gc))
-        pygame.draw.circle(surface, (28, 22, 42), (wcx, wcy), wr + 14)
-        pygame.draw.circle(surface, GOLD, (wcx, wcy), wr + 14, 4)
+        # CARD PULL STAGE (y = w_panel.y + 92 .. w_panel.y + 452 -> height 360)
+        stage_r = pygame.Rect(w_panel.x + 18, w_panel.y + 92, w_panel.w - 36, 358)
+        pygame.draw.rect(surface, (14, 12, 30), stage_r, border_radius=14)
+        pygame.draw.rect(surface, (112, 84, 168), stage_r, 1, border_radius=14)
 
-        for i, seg in enumerate(WHEEL_SEGMENTS):
-            a0 = wheel_angle + i * seg_ang - math.pi * 0.5 - seg_ang * 0.5
-            a1 = a0 + seg_ang
-            pts = [(wcx, wcy)]
-            steps_a = 14
-            for k in range(steps_a + 1):
-                a = a0 + (a1 - a0) * (k / steps_a)
-                pts.append((wcx + math.cos(a) * wr, wcy + math.sin(a) * wr))
-            pygame.draw.polygon(surface, seg["color"], pts)
-            # Highlight jackpot 0.5% slice with extra golden gleam!
-            if i == 0:
-                inner_pts = [(wcx, wcy)] + [(wcx + math.cos(a0 + (a1 - a0) * (k / 10.0)) * (wr * 0.90), wcy + math.sin(a0 + (a1 - a0) * (k / 10.0)) * (wr * 0.90)) for k in range(11)]
-                pygame.draw.polygon(surface, (255, 232, 92), inner_pts, 3)
-            pygame.draw.polygon(surface, (18, 22, 36), pts, 2)
+        cards = list(pull_cards or ())
+        unrevealed_cnt = sum(1 for c in cards if not c.get("revealed", False))
 
-            # Wedge label & sublabel neatly placed along radial bisector!
-            amid = (a0 + a1) * 0.5
-            lx = wcx + math.cos(amid) * (wr * 0.65)
-            ly = wcy + math.sin(amid) * (wr * 0.65)
-            lbl = get_font(12 if i == 0 else 11, bold=True).render(seg["label"], True, seg["text_col"])
-            sub = get_font(9, bold=True).render(seg["sub"], True, seg["text_col"])
-            surface.blit(lbl, lbl.get_rect(center=(int(lx), int(ly - 6))))
-            surface.blit(sub, sub.get_rect(center=(int(lx), int(ly + 8))))
+        if not cards:
+            # Dramatic 3-Card Fanned Mystery Showcase before first pull!
+            for ci, (dx, dy, col_c, sub_c) in enumerate((
+                (-126, 18, (76, 182, 255), "200 POTIONS"),
+                (126, 18, (72, 242, 152), "GOLD & GEMS"),
+                (0, -4, GOLD, "0.5% COLLAB"),
+            )):
+                cr_m = pygame.Rect(stage_r.centerx + dx - 72, stage_r.centery + dy - 108, 144, 204)
+                draw_golden_card(surface, cr_m, (42, 30, 76), (18, 12, 38), border_col=col_c, hovered=False, anim_time=anim_time + ci * 0.5, shine=(ci == 2), radius=14, alpha=244)
+                draw_rotating_halo(surface, cr_m.centerx, cr_m.centery - 16, 44, color=col_c, anim_time=anim_time + ci * 0.4, spokes=8, speed=0.9)
+                q_s = render_outlined_text("?", get_font(56, bold=True), col_c, outline_width=3)
+                surface.blit(q_s, q_s.get_rect(center=(cr_m.centerx, cr_m.centery - 18)))
+                st_m = render_outlined_text(sub_c, get_font(12, bold=True), WHITE, outline_width=1)
+                surface.blit(st_m, st_m.get_rect(center=(cr_m.centerx, cr_m.bottom - 30)))
+            hint_m = get_font(12, bold=True).render("Pull 1x or 10x Mystery Cards — Flip cards to reveal your surprises!", True, (226, 214, 255))
+            surface.blit(hint_m, hint_m.get_rect(center=(stage_r.centerx, stage_r.bottom - 18)))
+        else:
+            # Render 1 Giant Mystery Card OR 5x2 Grid of 10 Mystery Cards!
+            n_c = len(cards)
+            if n_c == 1:
+                c_rects = [pygame.Rect(stage_r.centerx - 94, stage_r.centery - 134, 188, 268)]
+            else:
+                cw_g, ch_g, gx_g, gy_g = 104, 154, 8, 12
+                x0_g = stage_r.centerx - (5 * cw_g + 4 * gx_g) // 2
+                y0_g = stage_r.y + 18
+                c_rects = [
+                    pygame.Rect(x0_g + (idx % 5) * (cw_g + gx_g), y0_g + (idx // 5) * (ch_g + gy_g), cw_g, ch_g)
+                    for idx in range(n_c)
+                ]
 
-        # 24 Pulsing Marquee Lights & Brass Pegs around wheel rim
-        for mi in range(24):
-            ma = wheel_angle + mi * (math.tau / 24.0)
-            mx = int(wcx + math.cos(ma) * (wr + 7))
-            my = int(wcy + math.sin(ma) * (wr + 7))
-            lit = ((mi + int(anim_time * 8.0)) % 2 == 0)
-            pygame.draw.circle(surface, WHITE if lit else (255, 206, 62), (mx, my), 4 if lit else 3)
+            for idx, (card, cr_c) in enumerate(zip(cards, c_rects)):
+                is_rev = bool(card.get("revealed", False))
+                c_hov = cr_c.collidepoint(mouse_pos)
+                c_col = tuple(card.get("color", GOLD))
+                c_glow = tuple(card.get("glow", WHITE))
+                rar = str(card.get("rarity", "COMMON"))
+                is_mythic = (rar == "MYTHIC")
+                if not is_rev:
+                    # Sealed Mystery Card Back (pulsing suspenseful aura!)
+                    draw_golden_card(
+                        surface,
+                        cr_c,
+                        (56, 36, 98) if is_mythic else (38, 30, 68),
+                        (20, 14, 42),
+                        border_col=GOLD if (is_mythic or c_hov) else (164, 126, 232),
+                        hovered=c_hov,
+                        anim_time=anim_time + idx * 0.25,
+                        shine=(is_mythic or c_hov),
+                        radius=11,
+                        alpha=246,
+                    )
+                    q_sz = 52 if n_c == 1 else 34
+                    q_s = render_outlined_text("?", get_font(q_sz, bold=True), GOLD if is_mythic else (228, 198, 255), outline_width=2)
+                    surface.blit(q_s, q_s.get_rect(center=(cr_c.centerx, cr_c.centery - 10)))
+                    tp_s = get_font(11 if n_c == 1 else 9, bold=True).render("TAP TO FLIP!", True, GOLD if c_hov else (206, 218, 248))
+                    surface.blit(tp_s, tp_s.get_rect(center=(cr_c.centerx, cr_c.bottom - 20)))
+                    buttons.append(Button(cr_c, "", action=f"shop_flip_card:{idx}"))
+                else:
+                    # REVEALED SURPRISE CARD!
+                    draw_golden_card(
+                        surface,
+                        cr_c,
+                        (int(c_col[0] * 0.42 + 24), int(c_col[1] * 0.42 + 18), int(c_col[2] * 0.42 + 32)),
+                        (18, 14, 34),
+                        border_col=GOLD if is_mythic else c_col,
+                        hovered=False,
+                        anim_time=anim_time + idx * 0.2,
+                        shine=(is_mythic or rar in ("EXOTIC", "LEGENDARY")),
+                        radius=11,
+                        alpha=248,
+                    )
+                    # Rarity badge at top
+                    r_t = get_font(10 if n_c == 1 else 8, bold=True).render(rar, True, c_glow)
+                    surface.blit(r_t, r_t.get_rect(center=(cr_c.centerx, cr_c.y + 13)))
+                    # Center Reward Artwork!
+                    icy = cr_c.centery - (14 if n_c == 1 else 10)
+                    rtype = card.get("reward_type", "gold")
+                    if rtype == "collab_selector":
+                        draw_rotating_halo(surface, cr_c.centerx, icy, 42 if n_c == 1 else 26, color=GOLD, anim_time=anim_time, spokes=10, speed=1.4)
+                        draw_star(surface, cr_c.centerx, icy, 26.0 if n_c == 1 else 16.0, filled=True)
+                    elif rtype in ("buff_potion", "debuff_potion") and card.get("potion_key"):
+                        draw_potion_flask(surface, cr_c.centerx, icy, card["potion_key"], radius=28.0 if n_c == 1 else 19.0, anim_time=anim_time + idx)
+                    elif rtype == "emerald":
+                        draw_emerald_gem(surface, cr_c.centerx, icy, radius=28.0 if n_c == 1 else 18.0, anim_time=anim_time + idx)
+                    else:
+                        draw_gold_coin(surface, cr_c.centerx, icy, radius=28.0 if n_c == 1 else 18.0, anim_time=anim_time + idx)
+                    # Reward Title & Subtext
+                    ttl_s = render_outlined_text(str(card.get("title", ""))[:15], get_font(13 if n_c == 1 else 9, bold=True), WHITE, outline_width=1)
+                    sub_s = get_font(10 if n_c == 1 else 8, bold=True).render(str(card.get("sub", ""))[:16], True, c_glow)
+                    surface.blit(ttl_s, ttl_s.get_rect(center=(cr_c.centerx, cr_c.bottom - (36 if n_c == 1 else 25))))
+                    surface.blit(sub_s, sub_s.get_rect(center=(cr_c.centerx, cr_c.bottom - (18 if n_c == 1 else 12))))
 
-        # Center Emerald Spin Hub
-        pygame.draw.circle(surface, (24, 30, 48), (wcx, wcy), 34)
-        pygame.draw.circle(surface, GOLD, (wcx, wcy), 34, 3)
-        draw_emerald_gem(surface, wcx, wcy, radius=18.0, anim_time=anim_time)
+        # Result / Reveal All Ribbon directly below card stage
+        res_r = pygame.Rect(w_panel.x + 18, w_panel.y + 458, w_panel.w - 36, 44)
+        draw_panel(surface, res_r, alpha=236, radius=11)
+        pygame.draw.rect(surface, GOLD if (wheel_last_jackpot or collab_selector_tickets > 0) else (92, 118, 174), res_r, 2, border_radius=11)
+        if unrevealed_cnt > 0:
+            rev_btn = Button(pygame.Rect(res_r.right - 152, res_r.y + 5, 144, 34), f"REVEAL ALL ({unrevealed_cnt})", color=(216, 148, 28), font_size=12, action="shop_flip_all", shine=True)
+            rev_btn.draw(surface, mouse_pos, anim_time=anim_time)
+            buttons.append(rev_btn)
+            rm = f"Tap any Mystery Card to reveal! ({unrevealed_cnt} sealed)"
+            surface.blit(get_font(12, bold=True).render(rm, True, (242, 232, 255)), (res_r.x + 14, res_r.centery - 8))
+        else:
+            r_msg = wheel_last_msg if wheel_last_msg else "Pull Mystery Cards for Gold, Emeralds, 200 Potions & 0.5% Collab Selector!"
+            rt = get_font(11 if len(r_msg) > 58 else 12, bold=True).render(r_msg, True, GOLD if wheel_last_jackpot else (228, 240, 255))
+            surface.blit(rt, rt.get_rect(center=res_r.center))
 
-        # Top Red-Gold Pointer Triangle (points cleanly at winning slice at -pi/2!)
-        ptr_y = wcy - wr - 18
-        ptr = [(wcx, ptr_y + 30), (wcx - 16, ptr_y - 4), (wcx + 16, ptr_y - 4)]
-        pygame.draw.polygon(surface, (24, 16, 26), [(wcx, ptr_y + 34), (wcx - 20, ptr_y - 6), (wcx + 20, ptr_y - 6)])
-        pygame.draw.polygon(surface, (255, 48, 68), ptr)
-        pygame.draw.polygon(surface, GOLD, ptr, 3)
-
-        # Prize Result Ribbon directly below the wheel
-        res_r = pygame.Rect(w_panel.x + 22, w_panel.y + 462, w_panel.w - 44, 46)
-        draw_panel(surface, res_r, alpha=236, radius=12)
-        pygame.draw.rect(surface, GOLD if wheel_last_jackpot else (82, 118, 164), res_r, 2 if wheel_last_jackpot else 1, border_radius=12)
-        r_msg = wheel_last_msg if wheel_last_msg else "Spin with Emeralds for a 0.5% Collab Jackpot (+15,000 G & +25 Gems if owned)!"
-        rt = get_font(12 if len(r_msg) < 62 else 11, bold=True).render(r_msg, True, GOLD if wheel_last_jackpot else (228, 240, 255))
-        surface.blit(rt, rt.get_rect(center=res_r.center))
-
-        # SPIN 1x (5 Emeralds) & SPIN 10x (45 Emeralds) Buttons!
-        can_1 = (not wheel_spinning) and (emeralds >= WHEEL_SPIN_COST_EMERALDS)
-        can_10 = (not wheel_spinning) and (emeralds >= WHEEL_SPIN10_COST_EMERALDS)
+        # PULL 1x (5 Emeralds) & PULL 10x (45 Emeralds) Buttons!
+        can_1 = (emeralds >= WHEEL_SPIN_COST_EMERALDS)
+        can_10 = (emeralds >= WHEEL_SPIN10_COST_EMERALDS)
         sp1 = Button(
-            pygame.Rect(w_panel.x + 24, w_panel.bottom - 76, 264, 54),
-            "SPINNING..." if wheel_spinning else f"SPIN 1x  ({WHEEL_SPIN_COST_EMERALDS} EMERALDS)",
+            pygame.Rect(w_panel.x + 22, w_panel.bottom - 76, 266, 54),
+            f"PULL 1x CARD  ({WHEEL_SPIN_COST_EMERALDS} EMERALDS)",
             color=(32, 182, 108) if can_1 else (76, 84, 98),
-            font_size=16,
+            font_size=15,
             action="shop_spin_1",
             shine=can_1,
         )
         sp10 = Button(
-            pygame.Rect(w_panel.x + 306, w_panel.bottom - 76, 266, 54),
-            "SPINNING..." if wheel_spinning else f"SPIN 10x  ({WHEEL_SPIN10_COST_EMERALDS} EMERALDS)",
+            pygame.Rect(w_panel.x + 308, w_panel.bottom - 76, 266, 54),
+            f"PULL 10x CARDS  ({WHEEL_SPIN10_COST_EMERALDS} EMERALDS)",
             color=(172, 62, 232) if can_10 else (76, 84, 98),
-            font_size=16,
+            font_size=15,
             action="shop_spin_10",
             shine=can_10,
         )
@@ -492,22 +580,23 @@ def draw_shop_screen(
         sp10.draw(surface, mouse_pos, anim_time=anim_time)
         buttons.extend([sp1, sp10])
 
-        # Right Panel: ALL 6 ANIME COLLAB BIRDS GALLERY (3x2 Golden Cards — ALL OWNED!)
+        # Right Panel: ALL 6 ANIME COLLAB BIRDS + DIRECT SELECTION UNLOCK WHEN TICKET > 0!
         c_panel = pygame.Rect(638, 88, 616, 610)
-        draw_golden_card(surface, c_panel, (28, 22, 48), (14, 10, 26), border_col=GOLD, hovered=False, anim_time=anim_time, radius=18, alpha=236)
+        has_ticket = collab_selector_tickets > 0
+        draw_golden_card(surface, c_panel, (34, 24, 56) if has_ticket else (28, 22, 48), (14, 10, 26), border_col=(92, 255, 174) if has_ticket else GOLD, hovered=False, anim_time=anim_time, radius=18, alpha=238)
         draw_golden_corner_filigree(surface, c_panel, color=GOLD, size=15)
 
         owned_cnt = sum(1 for info in COLLAB_CHARACTER_INFO if info["key"] in unlocked_limited)
         ch_t = render_outlined_text(
-            f"COLLAB BIRDS COLLECTION  ({owned_cnt} / {len(COLLAB_CHARACTER_INFO)} OWNED)",
-            get_font(19, bold=True),
-            GOLD,
+            f"SELECT YOUR COLLAB BIRD! (TICKETS: {collab_selector_tickets})" if has_ticket else f"COLLAB BIRDS COLLECTION  ({owned_cnt} / {len(COLLAB_CHARACTER_INFO)} OWNED)",
+            get_font(18 if has_ticket else 19, bold=True),
+            (104, 255, 178) if has_ticket else GOLD,
             outline_width=2,
         )
         cs_t = get_font(12, bold=True).render(
-            "Jujutsu Kaisen & Black Clover Collab Legends — Set any Owned Collab Bird as Campaign Lead!",
+            "CHOOSE any Locked Collab Bird below to UNLOCK immediately (Guaranteed Selection)!" if has_ticket else "250 Pulls OR 0.5% Collab Card grants a Selector Ticket to PICK any Collab Bird!",
             True,
-            (218, 232, 250),
+            (255, 242, 168) if has_ticket else (218, 232, 250),
         )
         surface.blit(ch_t, ch_t.get_rect(center=(c_panel.centerx, c_panel.y + 24)))
         surface.blit(cs_t, cs_t.get_rect(center=(c_panel.centerx, c_panel.y + 48)))
@@ -525,29 +614,27 @@ def draw_shop_screen(
             draw_golden_card(
                 surface,
                 cr,
-                (38, 30, 62) if is_champ else (30, 24, 50),
+                (38, 30, 62) if (is_champ or (has_ticket and not is_unl)) else (30, 24, 50),
                 (16, 12, 30),
-                border_col=GOLD if is_champ else (info["accent"] if is_unl else (74, 82, 108)),
+                border_col=(92, 255, 174) if (has_ticket and not is_unl) else (GOLD if is_champ else (info["accent"] if is_unl else (74, 82, 108))),
                 hovered=False,
                 anim_time=anim_time + idx * 0.3,
-                shine=is_champ,
+                shine=(is_champ or (has_ticket and not is_unl)),
                 radius=14,
-                alpha=240 if is_unl else 204,
+                alpha=242 if (is_unl or has_ticket) else 204,
             )
 
-            # Top-right OWNED status badge!
             own_b = pygame.Rect(cr.right - 64, cr.y + 8, 56, 18)
-            pygame.draw.rect(surface, (24, 124, 68) if is_unl else (56, 36, 68), own_b, border_radius=6)
-            pygame.draw.rect(surface, GOLD if is_unl else (132, 92, 168), own_b, 1, border_radius=6)
-            ob_t = get_font(9, bold=True).render("OWNED" if is_unl else "0.5%", True, WHITE)
+            pygame.draw.rect(surface, (24, 124, 68) if is_unl else ((188, 128, 24) if has_ticket else (56, 36, 68)), own_b, border_radius=6)
+            pygame.draw.rect(surface, GOLD if (is_unl or has_ticket) else (132, 92, 168), own_b, 1, border_radius=6)
+            ob_t = get_font(9, bold=True).render("OWNED" if is_unl else ("PICK!" if has_ticket else "0.5%"), True, WHITE)
             surface.blit(ob_t, ob_t.get_rect(center=own_b.center))
 
-            # Live animated Collab Character portrait with rotating elemental halo!
             pcx, pcy = cr.centerx, cr.y + 74
-            if is_unl:
-                draw_rotating_halo(surface, pcx, pcy, 42, color=GOLD if is_champ else info["accent"], anim_time=anim_time + idx * 0.4, spokes=10, speed=0.95)
+            if is_unl or has_ticket:
+                draw_rotating_halo(surface, pcx, pcy, 42, color=GOLD if (is_champ or has_ticket) else info["accent"], anim_time=anim_time + idx * 0.4, spokes=10, speed=0.95)
             pygame.draw.circle(surface, (18, 16, 38), (pcx, pcy), 38)
-            pygame.draw.circle(surface, info["accent"] if is_unl else (72, 78, 98), (pcx, pcy), 38, 2)
+            pygame.draw.circle(surface, info["accent"] if (is_unl or has_ticket) else (72, 78, 98), (pcx, pcy), 38, 2)
             draw_bird_artwork(
                 surface,
                 ckey,
@@ -555,7 +642,7 @@ def draw_shop_screen(
                 pcy + int(math.sin(anim_time * 4.5 + idx) * 2.6),
                 20.0,
                 state={
-                    "war_cry": is_unl,
+                    "war_cry": is_unl or has_ticket,
                     "six_eyes": ckey == "gojo",
                     "dark_magic": ckey == "yami",
                     "spirit_dive": ckey == "yuno",
@@ -565,25 +652,23 @@ def draw_shop_screen(
                     "anim_t": anim_time + idx * 0.5,
                 },
             )
-            if not is_unl:
+            if not is_unl and not has_ticket:
                 lk = pygame.Surface((80, 80), pygame.SRCALPHA)
                 pygame.draw.circle(lk, (10, 12, 24, 132), (40, 40), 39)
                 surface.blit(lk, (pcx - 40, pcy - 40))
 
-            # Name + Collab Series + Skill
             nm_fs = 14
-            nm = render_outlined_text(info["name"], get_font(nm_fs, bold=True), info["accent"] if is_unl else (178, 188, 210), outline_width=1)
+            nm = render_outlined_text(info["name"], get_font(nm_fs, bold=True), info["accent"] if (is_unl or has_ticket) else (178, 188, 210), outline_width=1)
             while nm.get_width() > cr.w - 14 and nm_fs > 10:
                 nm_fs -= 1
-                nm = render_outlined_text(info["name"], get_font(nm_fs, bold=True), info["accent"] if is_unl else (178, 188, 210), outline_width=1)
+                nm = render_outlined_text(info["name"], get_font(nm_fs, bold=True), info["accent"] if (is_unl or has_ticket) else (178, 188, 210), outline_width=1)
             sr_short = "X Jujutsu Kaisen" if "Jujutsu" in info["series"] else "X Black Clover"
-            sr_t = get_font(10, bold=True).render(sr_short, True, GOLD if is_unl else (156, 166, 190))
+            sr_t = get_font(10, bold=True).render(sr_short, True, GOLD if (is_unl or has_ticket) else (156, 166, 190))
             sk_t = get_font(10, bold=True).render(info["skill"], True, (226, 236, 250))
             surface.blit(nm, nm.get_rect(center=(cr.centerx, cr.y + 128)))
             surface.blit(sr_t, sr_t.get_rect(center=(cr.centerx, cr.y + 146)))
             surface.blit(sk_t, sk_t.get_rect(center=(cr.centerx, cr.y + 163)))
 
-            # Compact 2-line skill blurb
             df = get_font(9, bold=False)
             wds = info["desc"].split()
             l1, l2 = "", ""
@@ -597,7 +682,6 @@ def draw_shop_screen(
             if l2:
                 surface.blit(df.render(l2, True, (186, 200, 224)), df.render(l2, True, WHITE).get_rect(center=(cr.centerx, cr.y + 195)))
 
-            # Action / Lock status button at bottom of card
             btn_r = pygame.Rect(cr.x + 12, cr.bottom - 40, cr.w - 24, 30)
             if is_unl:
                 cb = Button(
@@ -607,12 +691,23 @@ def draw_shop_screen(
                     font_size=11,
                     action=f"shop_toggle_champ:{ckey}",
                 )
-                cb.draw(surface, mouse_pos)
+                cb.draw(surface, mouse_pos, anim_time=anim_time)
                 buttons.append(cb)
+            elif has_ticket:
+                ub = Button(
+                    btn_r,
+                    "UNLOCK CHOICE!",
+                    color=(218, 152, 24),
+                    font_size=12,
+                    action=f"shop_claim_collab:{ckey}",
+                    shine=True,
+                )
+                ub.draw(surface, mouse_pos, anim_time=anim_time)
+                buttons.append(ub)
             else:
                 pygame.draw.rect(surface, (36, 28, 52), btn_r, border_radius=8)
                 pygame.draw.rect(surface, (112, 86, 148), btn_r, 1, border_radius=8)
-                lt = get_font(10, bold=True).render("LOCKED • 0.5% WHEEL", True, (206, 172, 242))
+                lt = get_font(10, bold=True).render("LOCKED • 0.5% / 250 PT", True, (206, 172, 242))
                 surface.blit(lt, lt.get_rect(center=btn_r.center))
 
     return buttons

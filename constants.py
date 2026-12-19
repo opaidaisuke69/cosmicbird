@@ -12,6 +12,69 @@ IS_ANDROID: bool = (
     or "P4A_BOOTSTRAP" in os.environ
 )
 
+# 4-Tier Graphics Quality Presets (LOW | MEDIUM | HIGH | ULTRA HIGH)
+GRAPHICS_QUALITIES: tuple[str, ...] = ("low", "medium", "high", "ultra")
+DEFAULT_GRAPHICS_QUALITY: str = "medium" if IS_ANDROID else "high"
+GRAPHICS_QUALITY_CFG: dict[str, dict] = {
+    "low": {
+        "key": "low",
+        "label": "LOW",
+        "short": "LOW",
+        "color": (176, 188, 212),
+        "particle_mult": 0.35,
+        "max_particles": 90,
+        "max_debris": 20,
+        "ambient_density": 0.0,
+        "hud_hz": 5.0,
+        "menu_hz": 5.0,
+        "bloom": False,
+    },
+    "medium": {
+        "key": "medium",
+        "label": "MEDIUM",
+        "short": "MED",
+        "color": (96, 224, 255),
+        "particle_mult": 0.68,
+        "max_particles": 220,
+        "max_debris": 52,
+        "ambient_density": 0.55,
+        "hud_hz": 8.0,
+        "menu_hz": 9.0,
+        "bloom": False,
+    },
+    "high": {
+        "key": "high",
+        "label": "HIGH",
+        "short": "HIGH",
+        "color": (108, 252, 158),
+        "particle_mult": 1.00,
+        "max_particles": 480,
+        "max_debris": 110,
+        "ambient_density": 1.00,
+        "hud_hz": 12.0,
+        "menu_hz": 14.0,
+        "bloom": True,
+    },
+    "ultra": {
+        "key": "ultra",
+        "label": "ULTRA HIGH",
+        "short": "ULTRA",
+        "color": (255, 212, 59),
+        "particle_mult": 1.45,
+        "max_particles": 780,
+        "max_debris": 170,
+        "ambient_density": 1.65,
+        "hud_hz": 20.0,
+        "menu_hz": 20.0,
+        "bloom": True,
+    },
+}
+
+
+def get_graphics_cfg(quality: str | None) -> dict:
+    q = str(quality or DEFAULT_GRAPHICS_QUALITY).lower()
+    return GRAPHICS_QUALITY_CFG.get(q, GRAPHICS_QUALITY_CFG[DEFAULT_GRAPHICS_QUALITY])
+
 # Display & World Dimensions
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 720
