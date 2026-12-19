@@ -1082,37 +1082,58 @@ class UIManager:
                 used_txt = get_font(13, bold=True).render("Ability triggered!", True, (148, 242, 162))
                 surface.blit(used_txt, (card_rect.x + 90, card_rect.y + 70))
             elif (not bird_airborne) and active_bird.bird_key == "yami" and not is_yami_du:
-                yd_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 412, 25)
-                _draw_golden_card(surface, yd_rect, (158, 56, 232), (82, 22, 138), border_col=GOLD, hovered=yd_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
-                p_txt = get_font(11, bold=True).render("CLICK YAMI ON SLINGSHOT (OR HERE) -> DEVIL UNION: ADRAMELECH!", True, (255, 246, 196))
+                elx_q = int((potions or {}).get("union_elixir", 0))
+                yd_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 446, 25)
+                if elx_q > 0:
+                    _draw_golden_card(surface, yd_rect, (158, 56, 232), (82, 22, 138), border_col=GOLD, hovered=yd_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
+                    p_txt = get_font(11, bold=True).render(f"CLICK YAMI -> DEVIL UNION: ADRAMELECH! (Elixir x{elx_q})", True, (255, 246, 196))
+                else:
+                    _draw_golden_card(surface, yd_rect, (96, 36, 52), (52, 18, 28), border_col=(255, 112, 118), hovered=yd_rect.collidepoint(mouse_pos), anim_time=anim_time, shine=False, radius=8)
+                    p_txt = get_font(11, bold=True).render("LOCKED: NEED SPIRIT-DEVIL ELIXIR FOR DEVIL UNION (SHOP 450G)", True, (255, 198, 198))
                 surface.blit(p_txt, p_txt.get_rect(center=yd_rect.center))
                 active_btns.append(Button(yd_rect, "", action="yami_devil_union"))
             elif (not bird_airborne) and is_yami_du:
                 yd_txt = get_font(12, bold=True).render("DEVIL UNION: ADRAMELECH ACTIVE! Launch for Dark-Light Magic (2 Cards)!", True, (255, 228, 108))
                 surface.blit(yd_txt, (card_rect.x + 90, card_rect.y + 70))
             elif (not bird_airborne) and active_bird.bird_key == "yuno" and not is_yuno_sd:
-                sd_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 344, 25)
-                _draw_golden_card(surface, sd_rect, (48, 214, 132), (18, 128, 74), border_col=GOLD, hovered=sd_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
-                p_txt = get_font(12, bold=True).render("CLICK YUNO ON SLINGSHOT (OR HERE) -> SPIRIT DIVE!", True, (10, 26, 16))
+                elx_q = int((potions or {}).get("union_elixir", 0))
+                sd_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 434, 25)
+                if elx_q > 0:
+                    _draw_golden_card(surface, sd_rect, (48, 214, 132), (18, 128, 74), border_col=GOLD, hovered=sd_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
+                    p_txt = get_font(11, bold=True).render(f"CLICK YUNO -> SPIRIT DIVE! (Uses 1 Elixir • Owned: x{elx_q})", True, (10, 26, 16))
+                else:
+                    _draw_golden_card(surface, sd_rect, (96, 36, 52), (52, 18, 28), border_col=(255, 112, 118), hovered=sd_rect.collidepoint(mouse_pos), anim_time=anim_time, shine=False, radius=8)
+                    p_txt = get_font(11, bold=True).render("LOCKED: NEED SPIRIT-DEVIL ELIXIR FOR SPIRIT DIVE (SHOP 450G)", True, (255, 198, 198))
                 surface.blit(p_txt, p_txt.get_rect(center=sd_rect.center))
                 active_btns.append(Button(sd_rect, "", action="yuno_spirit_dive"))
             elif (not bird_airborne) and is_yuno_sd:
                 sd_txt = get_font(12, bold=True).render("SPIRIT DIVE ACTIVE! Pull & launch for 4-Card Spirit Selection!", True, (118, 255, 188))
                 surface.blit(sd_txt, (card_rect.x + 90, card_rect.y + 70))
             elif (not bird_airborne) and active_bird.bird_key == "asta" and not is_asta_du:
-                du_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 358, 25)
-                _draw_golden_card(surface, du_rect, (226, 38, 56), (124, 14, 28), border_col=GOLD, hovered=du_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
-                p_txt = get_font(12, bold=True).render("CLICK ASTA ON SLINGSHOT (OR HERE) -> DEVIL UNION!", True, WHITE)
+                elx_q = int((potions or {}).get("union_elixir", 0))
+                du_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 434, 25)
+                if elx_q > 0:
+                    _draw_golden_card(surface, du_rect, (226, 38, 56), (124, 14, 28), border_col=GOLD, hovered=du_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
+                    p_txt = get_font(11, bold=True).render(f"CLICK ASTA -> DEVIL UNION! (Uses 1 Elixir • Owned: x{elx_q})", True, WHITE)
+                else:
+                    _draw_golden_card(surface, du_rect, (96, 36, 52), (52, 18, 28), border_col=(255, 112, 118), hovered=du_rect.collidepoint(mouse_pos), anim_time=anim_time, shine=False, radius=8)
+                    p_txt = get_font(11, bold=True).render("LOCKED: NEED SPIRIT-DEVIL ELIXIR FOR DEVIL UNION (SHOP 450G)", True, (255, 198, 198))
                 surface.blit(p_txt, p_txt.get_rect(center=du_rect.center))
                 active_btns.append(Button(du_rect, "", action="asta_devil_union"))
             elif (not bird_airborne) and is_asta_du:
                 du_txt = get_font(12, bold=True).render("DEVIL UNION ACTIVE! Pull & launch for 3-Card Anti-Magic Selection!", True, (255, 92, 108))
                 surface.blit(du_txt, (card_rect.x + 90, card_rect.y + 70))
             elif (not bird_airborne) and active_bird.bird_key == "noelle":
-                n_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 398, 25)
+                elx_q = int((potions or {}).get("union_elixir", 0))
+                paid = bool(getattr(active_bird, "elixir_paid", False))
+                n_rect = pygame.Rect(card_rect.x + 90, card_rect.y + 65, 446, 25)
                 if noelle_form == "normal":
-                    nt_c, nb_c = (48, 188, 248), (18, 96, 178)
-                    n_lbl, n_tc = "CLICK NOELLE ON SLINGSHOT (OR HERE) -> 3 TRANSFORM CARDS!", WHITE
+                    if elx_q > 0 or paid:
+                        nt_c, nb_c = (48, 188, 248), (18, 96, 178)
+                        n_lbl, n_tc = f"CLICK NOELLE -> 3 TRANSFORM CARDS! (Elixir x{elx_q})", WHITE
+                    else:
+                        nt_c, nb_c = (96, 36, 52), (52, 18, 28)
+                        n_lbl, n_tc = "LOCKED: NEED SPIRIT-DEVIL ELIXIR TO SPIRIT DIVE (SHOP 450G)", (255, 198, 198)
                 elif noelle_form == "valkyrie":
                     nt_c, nb_c = (52, 162, 238), (22, 84, 164)
                     n_lbl, n_tc = "VALKYRIE ARMOR ACTIVE! Launch for 2 Cards (Click to Switch)", WHITE
@@ -1122,7 +1143,7 @@ class UIManager:
                 else:
                     nt_c, nb_c = (42, 108, 224), (18, 46, 128)
                     n_lbl, n_tc = "SPIRIT DIVE LEVIATHAN ACTIVE! Launch for 2 Cards (Click to Switch)", (255, 232, 128)
-                _draw_golden_card(surface, n_rect, nt_c, nb_c, border_col=GOLD, hovered=n_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=True, radius=8)
+                _draw_golden_card(surface, n_rect, nt_c, nb_c, border_col=GOLD if (elx_q > 0 or paid or noelle_form != "normal") else (255, 112, 118), hovered=n_rect.collidepoint(mouse_pos), anim_time=anim_time * 1.4, shine=(elx_q > 0 or paid or noelle_form != "normal"), radius=8)
                 p_txt = get_font(11, bold=True).render(n_lbl, True, n_tc)
                 surface.blit(p_txt, p_txt.get_rect(center=n_rect.center))
                 active_btns.append(Button(n_rect, "", action="noelle_open_picker"))
@@ -1329,11 +1350,14 @@ class UIManager:
                     radius=6,
                 )
 
-        # 4. GODLY GILDED 6-SLOT IN-GAME POTION HOTBAR (Cleanly on underground strip x=438..1264, y=641..683!)
+        # 4. GODLY GILDED 7-SLOT IN-GAME POTION HOTBAR (Cleanly on underground strip x=304..1266, y=641..683!)
         if potions is not None:
             act_p = active_potions or set()
-            slot_w, slot_h, gap_s = 132, 42, 6
-            px0 = 438
+            n_pots = len(POTIONS)
+            gap_s = 5
+            px0 = 304 if n_pots >= 7 else 438
+            slot_w = min(132, (SCREEN_WIDTH - 14 - px0 - (n_pots - 1) * gap_s) // max(1, n_pots))
+            slot_h = 42
             py0 = SCREEN_HEIGHT - 79
             for pi, pot in enumerate(POTIONS):
                 pkey = pot["key"]
@@ -1356,17 +1380,17 @@ class UIManager:
                     radius=10,
                     alpha=238 if (is_act or qty > 0) else 198,
                 )
-                draw_potion_flask(surface, dr_s.x + 20, dr_s.centery + 1, pkey, radius=13.0, anim_time=anim_time + pi * 0.4)
+                draw_potion_flask(surface, dr_s.x + 19, dr_s.centery + 1, pkey, radius=12.5, anim_time=anim_time + pi * 0.4)
                 nm_p = get_font(10, bold=True).render(f"[{pot['hotkey']}] {pot.get('hotbar', pot['short'])}", True, WHITE if (qty > 0 or is_act) else (138, 146, 168))
-                surface.blit(nm_p, (dr_s.x + 36, dr_s.y + 6))
+                surface.blit(nm_p, (dr_s.x + 34, dr_s.y + 6))
                 st_lbl = "ACTIVE!" if is_act else (f"x{qty} • {pot['kind']}" if qty > 0 else "EMPTY (SHOP)")
                 st_col = GOLD if is_act else ((136, 252, 168) if (qty > 0 and pot["kind"] == "BUFF") else ((255, 178, 92) if qty > 0 else (124, 132, 152)))
-                surface.blit(get_font(9, bold=True).render(st_lbl, True, st_col), (dr_s.x + 36, dr_s.y + 23))
+                surface.blit(get_font(9, bold=True).render(st_lbl, True, st_col), (dr_s.x + 34, dr_s.y + 23))
                 active_btns.append(Button(sr, "", action=f"use_potion:{pkey}"))
 
         bar_rect = pygame.Rect(14, SCREEN_HEIGHT - 32, SCREEN_WIDTH - 28, 24)
         draw_panel(surface, bar_rect, alpha=198, radius=8, border_col=(168, 128, 44))
-        controls = "Drag: Shoot  |  Space/Click: Ability  |  [1]-[6]: Potions  |  Arrows/Drag: Pan  |  R: Restart  |  G: Guide  |  F11: Fullscreen  |  Esc: Pause"
+        controls = "Drag: Shoot  |  Space/Click: Ability  |  [1]-[7]: Potions  |  Arrows/Drag: Pan  |  R: Restart  |  G: Guide  |  F11: Fullscreen  |  Esc: Pause"
         c_txt = get_font(12, bold=False).render(controls, True, (226, 234, 246))
         surface.blit(c_txt, c_txt.get_rect(center=bar_rect.center))
 

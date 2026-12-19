@@ -299,64 +299,74 @@ def draw_shop_screen(
             ht = render_outlined_text(col_title, get_font(16, bold=True), col_accent, outline_width=2)
             surface.blit(ht, ht.get_rect(center=(panel_r.centerx, panel_r.y + 24)))
 
+            n_cards = max(1, len(plist))
+            gap_y = 8 if n_cards >= 4 else 14
+            card_h = min(150, (panel_r.h - 56 - (n_cards - 1) * gap_y) // n_cards)
+            compact = card_h < 130
             for pi, pot in enumerate(plist):
-                card_r = pygame.Rect(panel_r.x + 16, panel_r.y + 48 + pi * 164, panel_r.w - 32, 150)
+                card_r = pygame.Rect(panel_r.x + 16, panel_r.y + 46 + pi * (card_h + gap_y), panel_r.w - 32, card_h)
                 draw_golden_card(surface, card_r, (34, 28, 56), (18, 14, 32), border_col=pot["color"], hovered=False, anim_time=anim_time, radius=14, alpha=238)
 
                 # Potion flask medallion with rotating arcane halo!
-                fx, fy = card_r.x + 56, card_r.centery
-                draw_rotating_halo(surface, fx, fy, 42, color=pot["color"], anim_time=anim_time + pi * 0.5, spokes=8, speed=0.85)
-                pygame.draw.circle(surface, (18, 18, 36), (fx, fy), 39)
-                pygame.draw.circle(surface, pot["color"], (fx, fy), 39, 2)
-                draw_potion_flask(surface, fx, fy + 2, pot["key"], radius=27.0, anim_time=anim_time + pi * 0.7)
+                fx, fy = card_r.x + (48 if compact else 56), card_r.centery
+                med_r = 32 if compact else 39
+                draw_rotating_halo(surface, fx, fy, med_r + 3, color=pot["color"], anim_time=anim_time + pi * 0.5, spokes=8, speed=0.85)
+                pygame.draw.circle(surface, (18, 18, 36), (fx, fy), med_r)
+                pygame.draw.circle(surface, pot["color"], (fx, fy), med_r, 2)
+                draw_potion_flask(surface, fx, fy + 2, pot["key"], radius=22.0 if compact else 27.0, anim_time=anim_time + pi * 0.7)
 
                 # Hotkey badge
-                hk_r = pygame.Rect(card_r.x + 12, card_r.y + 10, 26, 22)
+                hk_r = pygame.Rect(card_r.x + 10, card_r.y + 8, 24, 20)
                 pygame.draw.rect(surface, (36, 32, 62), hk_r, border_radius=6)
                 pygame.draw.rect(surface, col_accent, hk_r, 1, border_radius=6)
-                surface.blit(get_font(12, bold=True).render(f"[{pot['hotkey']}]", True, WHITE), (hk_r.x + 4, hk_r.y + 3))
+                surface.blit(get_font(11, bold=True).render(f"[{pot['hotkey']}]", True, WHITE), (hk_r.x + 4, hk_r.y + 2))
 
                 # Name, owned badge & clear description
                 owned_q = potions.get(pot["key"], 0)
-                nm = render_outlined_text(f"{pot['name']}  ({pot['short']})", get_font(16, bold=True), pot["glow"], outline_width=1)
-                surface.blit(nm, (card_r.x + 112, card_r.y + 14))
+                tx_x = card_r.x + (94 if compact else 112)
+                nm = render_outlined_text(f"{pot['name']}  ({pot['short']})", get_font(14 if compact else 16, bold=True), pot["glow"], outline_width=1)
+                surface.blit(nm, (tx_x, card_r.y + (8 if compact else 14)))
 
-                own_pill = pygame.Rect(card_r.right - 102, card_r.y + 12, 88, 24)
+                own_pill = pygame.Rect(card_r.right - 98, card_r.y + (8 if compact else 12), 86, 22)
                 pygame.draw.rect(surface, (28, 86, 56) if owned_q > 0 else (42, 42, 64), own_pill, border_radius=8)
                 pygame.draw.rect(surface, GOLD if owned_q > 0 else (94, 102, 128), own_pill, 1, border_radius=8)
-                ot = get_font(12, bold=True).render(f"OWNED: {owned_q}", True, WHITE)
+                ot = get_font(11, bold=True).render(f"OWNED: {owned_q}", True, WHITE)
                 surface.blit(ot, ot.get_rect(center=own_pill.center))
 
                 # Wrap description into 2 clean lines
-                desc_f = get_font(12, bold=False)
+                desc_f = get_font(11 if compact else 12, bold=False)
                 words = pot["desc"].split()
                 line1, line2 = "", ""
+                max_dw = card_r.right - tx_x - 14
                 for w_tok in words:
                     cand = (line1 + " " + w_tok).strip()
-                    if desc_f.size(cand)[0] <= card_r.w - 130 and not line2:
+                    if desc_f.size(cand)[0] <= max_dw and not line2:
                         line1 = cand
                     else:
                         line2 = (line2 + " " + w_tok).strip()
-                surface.blit(desc_f.render(line1, True, (232, 238, 250)), (card_r.x + 112, card_r.y + 44))
+                dy1 = card_r.y + (32 if compact else 44)
+                surface.blit(desc_f.render(line1, True, (232, 238, 250)), (tx_x, dy1))
                 if line2:
-                    surface.blit(desc_f.render(line2, True, (210, 224, 244)), (card_r.x + 112, card_r.y + 62))
+                    surface.blit(desc_f.render(line2, True, (210, 224, 244)), (tx_x, dy1 + (15 if compact else 18)))
 
                 # Buy x1 & Buy x5 (10% discount!) Gold buttons
                 p1 = pot["price"]
                 p5 = int(pot["price"] * 5 * 0.90)
+                bh = 31 if compact else 36
+                by_btn = card_r.bottom - bh - (8 if compact else 12)
                 b1 = Button(
-                    pygame.Rect(card_r.x + 112, card_r.bottom - 48, 198, 36),
+                    pygame.Rect(tx_x, by_btn, 198, bh),
                     f"BUY x1  ({p1:,} G)",
                     color=(224, 154, 26) if gold >= p1 else (112, 48, 54),
-                    font_size=14,
+                    font_size=13 if compact else 14,
                     action=f"shop_buy_potion:{pot['key']}:1",
                     shine=(gold >= p1),
                 )
                 b5 = Button(
-                    pygame.Rect(card_r.x + 322, card_r.bottom - 48, 232, 36),
+                    pygame.Rect(tx_x + 210, by_btn, 232, bh),
                     f"BUY x5  ({p5:,} G • -10%)",
                     color=(46, 168, 94) if gold >= p5 else (112, 48, 54),
-                    font_size=14,
+                    font_size=13 if compact else 14,
                     action=f"shop_buy_potion:{pot['key']}:5",
                     shine=(gold >= p5),
                 )
@@ -366,8 +376,8 @@ def draw_shop_screen(
 
         tip_r = pygame.Rect(28, 662, SCREEN_WIDTH - 56, 36)
         draw_golden_card(surface, tip_r, (30, 24, 48), (16, 12, 28), border_col=GOLD, hovered=False, anim_time=anim_time, radius=10, alpha=232)
-        tt = get_font(13, bold=True).render(
-            "TIP: Activate owned Buff & Enemy Debuff Potions anytime during battle via the bottom Potion Bar or keys [1]-[6]!",
+        tt = get_font(12, bold=True).render(
+            "TIP: Use Buff/Debuff Potions via bottom bar or [1]-[7]! Spirit-Devil Elixir is REQUIRED to trigger Spirit Dive & Devil Union!",
             True,
             (218, 240, 255),
         )

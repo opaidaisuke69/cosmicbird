@@ -220,6 +220,8 @@ class Game:
         self._noelle_skill_bags: dict[str, list[str]] = {}
         self._noelle_forced_skill: str | None = None
         self.noelle_picker_open: bool = False
+        self.tier_skills: list = []
+        self._active_ability_tier_mult: float = 1.0
         self.bird_damage_scale: float = 1.0
 
         # Deferred collision queues (processed safely AFTER space.step)
@@ -452,6 +454,8 @@ class Game:
             nwm.restore_bubble_sensors()
         self.noelle_water_magics.clear()
         self.noelle_picker_open = False
+        self.tier_skills.clear()
+        self._active_ability_tier_mult = 1.0
         self._pending_damage.clear()
         self._pending_bird_impacts.clear()
         self._pending_egg_detonations.clear()
@@ -671,13 +675,14 @@ class Game:
         for target, hitter in ((ent_a, ent_b), (ent_b, ent_a)):
             if isinstance(target, Block) and target.alive:
                 if isinstance(hitter, Bird):
-                    mult = hitter.get_material_multiplier(target.material) * fury_mult
+                    t_dmg = hitter.get_tier_damage_mult()
+                    mult = hitter.get_material_multiplier(target.material) * t_dmg * fury_mult
                     dmg = base_dmg * mult
                     # Guarantee a fast direct bird strike ALWAYS visibly dents/damages even high-tier walls!
                     if rel_speed >= 220.0 and target.material != "tnt":
                         spd_fac = min(1.6, rel_speed / 520.0)
                         eff_scale = max(0.25, target.cfg["damage_scale"] * target.level_damage_boost)
-                        min_wall_raw = (target.max_hp / eff_scale) * min(0.55, 0.15 * mult * spd_fac)
+                        min_wall_raw = (target.max_hp / eff_scale) * min(0.68, 0.14 * mult * spd_fac)
                         dmg = max(dmg, min_wall_raw)
                     self._pending_damage.append((target, dmg))
                 else:
@@ -697,7 +702,7 @@ class Game:
                 if (target.is_boss or target.is_miniboss) and not isinstance(hitter, Bird):
                     if any(d.alive and d.skill_key == "black_moon" for d in self.yami_dark_magics):
                         continue
-                pig_mult = (1.65 * fury_mult) if isinstance(hitter, Bird) else 1.45
+                pig_mult = (1.65 * hitter.get_tier_damage_mult() * fury_mult) if isinstance(hitter, Bird) else 1.35
                 self._pending_damage.append((target, base_dmg * pig_mult))
 
     def is_pig_inside_wall(self, pig: Pig) -> bool:
@@ -993,6 +998,7 @@ class Game:
                 damage=float(cfg["explosion_damage"]) * (1.25 if vol else 1.0),
                 shake=22.0 if vol else 20.0,
                 label="VOLATILE BOOM!" if vol else "TNT BOOM!",
+                tier_mult=1.0,
             )
 
     def _destroy_pig(self, pig: Pig) -> None:
@@ -1073,7 +1079,11 @@ class Game:
         force: float,
         damage: float,
         chain_tnt: bool = False,
+        tier_mult: float | None = None,
     ) -> None:
+        t_m = float(tier_mult) if tier_mult is not None else float(getattr(self, "_active_ability_tier_mult", 1.0))
+        if t_m != 1.0:
+            damage = damage * t_m
         if "fury_elixir" in self.active_potions:
             damage = damage * 1.65
             force = force * 1.25
@@ -1138,12 +1148,13 @@ class Game:
         damage: float = 240.0,
         shake: float = 18.0,
         label: str = "BOOM!",
+        tier_mult: float | None = None,
     ) -> None:
         self.sounds.play("explosion", volume=0.95, cooldown=0.06)
         self.particles.spawn_explosion(cx, cy, radius=radius, shake=shake)
         if label:
             self.particles.spawn_text(cx, cy - 36, label, (255, 198, 62), size=28, duration=1.0)
-        self.apply_radial_impulse(cx, cy, radius=radius, force=force, damage=damage, chain_tnt=True)
+        self.apply_radial_impulse(cx, cy, radius=radius, force=force, damage=damage, chain_tnt=True, tier_mult=tier_mult)
 
     # ------------------------------------------------------------------
     # Shop Economy, Buff/Debuff Potions & 0.5% Emerald Spin The Wheel
@@ -1202,12 +1213,64 @@ class Game:
         self._set_shop_flash(f"Bought {pot['name']} x{q}! (Now own {self.potions[potion_key]})")
         return True
 
+    def consume_union_elixir(self, label: str = "SPIRIT DIVE / DEVIL UNION") -> bool:
+        """Consume 1 Spirit-Devil Elixir to unlock Spirit Dive or Devil Union! Blocks transform if owned == 0."""
+        if self.potions.get("union_elixir", 0) <= 0:
+            sx, sy = float(self.slingshot.anchor[0]), float(self.slingshot.anchor[1])
+            self.sounds.play("ui_back", volume=0.90, cooldown=0.05)
+            self.particles.spawn_ring(sx, sy - 20.0, 120.0, (255, 72, 86), duration=0.35, width=5, fill_alpha=44)
+            self.particles.spawn_text(
+                sx + 160.0,
+                sy - 88.0,
+                f"NEED SPIRIT-DEVIL ELIXIR TO {label}! BUY IN SHOP (450G)",
+                (255, 112, 118),
+                size=21,
+                duration=1.85,
+            )
+            return False
+        self.potions["union_elixir"] -= 1
+        self._save_records()
+        sx, sy = float(self.slingshot.anchor[0]), float(self.slingshot.anchor[1])
+        self.particles.spawn_ring(sx, sy - 16.0, 165.0, (78, 252, 168), duration=0.38, width=6, fill_alpha=68)
+        self.particles.spawn_ring(sx, sy - 16.0, 125.0, (238, 42, 74), duration=0.32, width=5, fill_alpha=62)
+        return True
+
     def use_potion(self, potion_key: str) -> bool:
         """Activate a Buff or Enemy Debuff Potion live in battle!"""
         if self.state != "playing":
             return False
         pot = POTION_BY_KEY.get(potion_key)
         if pot is None:
+            return False
+        # Spirit-Devil Elixir activates Spirit Dive / Devil Union on the currently loaded Black Clover bird!
+        if potion_key == "union_elixir":
+            if self.potions.get("union_elixir", 0) <= 0:
+                self.sounds.play("ui_back", volume=0.88, cooldown=0.05)
+                self.particles.spawn_text(
+                    self.cam_x + SCREEN_WIDTH * 0.5,
+                    290.0,
+                    "NO SPIRIT-DEVIL ELIXIR! BUY IN SHOP WITH GOLD (450G)!",
+                    (255, 124, 132),
+                    size=22,
+                    duration=1.5,
+                )
+                return False
+            loaded = self.slingshot.loaded_bird if self.turn_phase == "aiming" else None
+            if loaded is not None and hasattr(loaded, "activate_spirit_dive") and not getattr(loaded, "spirit_dive", False):
+                return bool(loaded.activate_spirit_dive(self))
+            if loaded is not None and hasattr(loaded, "activate_devil_union") and not getattr(loaded, "devil_union", False):
+                return bool(loaded.activate_devil_union(self))
+            if loaded is not None and loaded.bird_key == "noelle":
+                self._trigger_ui_action("noelle_open_picker")
+                return True
+            self.particles.spawn_text(
+                self.cam_x + SCREEN_WIDTH * 0.5,
+                290.0,
+                "LOAD YUNO, ASTA, YAMI, OR NOELLE ON SLINGSHOT FOR SPIRIT DIVE / DEVIL UNION!",
+                (176, 242, 255),
+                size=19,
+                duration=1.5,
+            )
             return False
         if self.potions.get(potion_key, 0) <= 0:
             self.particles.spawn_text(self.cam_x + SCREEN_WIDTH * 0.5, 290.0, f"NO {pot['name'].upper()}! BUY IN SHOP!", (255, 134, 134), size=22, duration=1.1)
@@ -1643,10 +1706,13 @@ class Game:
             if self.state == "playing" and self.turn_phase == "aiming":
                 loaded = self.slingshot.loaded_bird
                 if loaded is not None and loaded.bird_key == "noelle":
-                    self.slingshot.cancel_drag()
-                    self.panning_sky = False
-                    self.noelle_picker_open = True
-                    self.sounds.play("noelle_picker_open", volume=0.92, cooldown=0.04)
+                    if (not getattr(loaded, "elixir_paid", False)) and self.potions.get("union_elixir", 0) <= 0:
+                        self.consume_union_elixir("SPIRIT DIVE / VALKYRIE")
+                    else:
+                        self.slingshot.cancel_drag()
+                        self.panning_sky = False
+                        self.noelle_picker_open = True
+                        self.sounds.play("noelle_picker_open", volume=0.92, cooldown=0.04)
         elif action == "noelle_picker_close":
             self.noelle_picker_open = False
         elif action.startswith("noelle_form:"):
@@ -1736,6 +1802,7 @@ class Game:
                     pygame.K_4: POTION_ORDER[3], pygame.K_KP4: POTION_ORDER[3],
                     pygame.K_5: POTION_ORDER[4], pygame.K_KP5: POTION_ORDER[4],
                     pygame.K_6: POTION_ORDER[5], pygame.K_KP6: POTION_ORDER[5],
+                    pygame.K_7: POTION_ORDER[6], pygame.K_KP7: POTION_ORDER[6],
                 }
                 if event.key in pot_keys:
                     self.use_potion(pot_keys[event.key])
@@ -1916,6 +1983,7 @@ class Game:
             or any(d.alive for d in self.yuno_wind_magics)
             or any(d.alive for d in self.asta_anti_magics)
             or any(d.alive for d in self.noelle_water_magics)
+            or any(ts.alive for ts in self.tier_skills)
         ):
             return False
         for block in self.blocks:
@@ -2036,7 +2104,7 @@ class Game:
                     if blk.step_physics_effects(sub_dt):
                         self._destroy_block(blk)
             for pig in list(self.pigs):
-                if pig.alive and (pig.is_boss or pig.is_miniboss or pig.bubble_timer > 0.0 or pig.anti_grav_timer > 0.0 or pig.barrier_suspended or pig.acid_timer > 0.0):
+                if pig.alive:
                     if pig.step_physics_effects(sub_dt):
                         self._destroy_pig(pig)
             # Plasma orb zaps nearby armor & exposed pigs while gliding!
@@ -2193,6 +2261,11 @@ class Game:
                 nwm.update(dt, self)
         self.noelle_water_magics = [d for d in self.noelle_water_magics if d.alive]
 
+        for ts in list(self.tier_skills):
+            if ts.alive:
+                ts.update(dt, self)
+        self.tier_skills = [ts for ts in self.tier_skills if ts.alive]
+
         self.slingshot.update(dt)
         self.particles.update(dt)
 
@@ -2265,6 +2338,10 @@ class Game:
                 # Smoothly frame Noelle Silva's active Water Magic / Spirit Dive cinematically!
                 focus_x = self.noelle_water_magics[0].camera_focus_x()
                 self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
+            elif self.tier_skills:
+                # Smoothly frame the Cosmic Bird's active Tier Skill spectacle!
+                focus_x = self.tier_skills[0].focus_x
+                self.cam_target_x = max(0.0, min(CAMERA_MAX_X, focus_x - SCREEN_WIDTH * 0.50))
             elif not self.cam_manual_override:
                 focus_xs = [b.get_pos()[0] for b in self.active_birds if b.alive]
                 focus_xs.extend(float(e.body.position.x) for e in self.eggs if e.alive)
@@ -2288,6 +2365,7 @@ class Game:
                 and len(self.yuno_wind_magics) == 0
                 and len(self.asta_anti_magics) == 0
                 and len(self.noelle_water_magics) == 0
+                and len(self.tier_skills) == 0
             ):
                 for b in self.active_birds:
                     if not b.is_clone and b.trail_points:
@@ -2596,6 +2674,8 @@ class Game:
             aam.draw_backdrop(canvas, self.cam_x, self.anim_time)
         for nwm in self.noelle_water_magics:
             nwm.draw_backdrop(canvas, self.cam_x, self.anim_time)
+        for ts in self.tier_skills:
+            ts.draw_backdrop(canvas, self.cam_x, self.anim_time)
         # God-tier full-screen transformation backdrop when Yuno, Asta, or Noelle awakens on the slingshot!
         _lb_t = self.slingshot.loaded_bird
         _lb_transforming = _lb_t is not None and (
@@ -2647,6 +2727,8 @@ class Game:
             aam.draw_foreground(canvas, self.cam_x, self.anim_time)
         for nwm in self.noelle_water_magics:
             nwm.draw_foreground(canvas, self.cam_x, self.anim_time)
+        for ts in self.tier_skills:
+            ts.draw_foreground(canvas, self.cam_x, self.anim_time)
         if _lb_transforming and hasattr(_lb_t, "draw_transform_foreground"):
             _lb_t.draw_transform_foreground(canvas, self.cam_x, self.anim_time)
 

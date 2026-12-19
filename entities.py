@@ -1118,13 +1118,14 @@ class Pig:
         self._boss_idle_reset: float = 0.0
 
         mass = float(self.cfg["mass"])
-        moment = pymunk.moment_for_circle(mass, 0.0, self.radius)
+        # Infinite rotational inertia locks upright stance so enemies NEVER roll like balls off ledges or ground!
+        moment = float("inf")
         self.body = pymunk.Body(mass, moment)
         self.body.position = (x, y)
 
         self.shape = pymunk.Circle(self.body, self.radius)
-        self.shape.friction = 0.96 if (self.is_boss or self.is_miniboss) else 0.65
-        self.shape.elasticity = 0.08 if (self.is_boss or self.is_miniboss) else 0.16
+        self.shape.friction = 1.65 if (self.is_boss or self.is_miniboss) else 1.45
+        self.shape.elasticity = 0.04
         self.shape.collision_type = COLLISION_PIG
         self.shape.entity = self  # type: ignore[attr-defined]
 
@@ -1182,6 +1183,10 @@ class Pig:
         dmg = float(amount) * (1.45 if self.venom_cursed else 1.0)
         if self.shielded_by_pylon:
             dmg *= 0.65
+        # Enhanced natural armor durability on higher-tier Evil War-Boar enemies!
+        if not raw_percent and not (self.is_boss or self.is_miniboss):
+            _tier_armor = {"helmet": 0.90, "knight": 0.82, "king": 0.76, "emperor": 0.70}
+            dmg *= _tier_armor.get(self.tier, 1.0)
         if self.enraged and (self.is_boss or self.is_miniboss):
             dmg *= 0.84
         if self.is_boss:
@@ -1236,23 +1241,45 @@ class Pig:
     def step_physics_effects(self, dt: float) -> bool:
         if not self.alive:
             return False
+        # Preserve Pymunk sleeping islands (critical for 60 FPS mobile!) — moment=inf already guarantees 0 rotation!
+        if (
+            self.body.is_sleeping
+            and self.bubble_timer <= 0.0
+            and self.anti_grav_timer <= 0.0
+            and self.acid_timer <= 0.0
+            and not self.barrier_suspended
+        ):
+            return False
+        vx, vy = float(self.body.velocity.x), float(self.body.velocity.y)
         if self.is_boss:
             px, py = float(self.body.position.x), float(self.body.position.y)
-            vx, vy = float(self.body.velocity.x), float(self.body.velocity.y)
             clamped_x = max(1240.0, min(WORLD_WIDTH - 140.0, px))
             if clamped_x != px:
                 self.body.position = (clamped_x, py)
                 vx = -vx * 0.25
-            self.body.velocity = (vx * (0.90 ** (dt * 60.0)), vy)
-            self.body.angular_velocity *= 0.82 ** (dt * 60.0)
-            self.body.angle *= 0.90 ** (dt * 60.0)
+            if abs(vx) > 2.5:
+                vx = vx * (0.86 ** (dt * 60.0))
+                if abs(vx) < 8.0:
+                    vx = 0.0
+                self.body.velocity = (vx, vy)
         elif self.is_miniboss:
             # Ground-anchored Mini-Boss stability so it NEVER rolls into or crushes adjacent castle frames!
-            vx, vy = float(self.body.velocity.x), float(self.body.velocity.y)
-            if abs(vx) < 90.0:
-                self.body.velocity = (vx * (0.88 ** (dt * 60.0)), vy)
-            self.body.angular_velocity *= 0.84 ** (dt * 60.0)
-            self.body.angle *= 0.90 ** (dt * 60.0)
+            if 2.5 < abs(vx) < 130.0:
+                vx = vx * (0.82 ** (dt * 60.0))
+                if abs(vx) < 8.0:
+                    vx = 0.0
+                self.body.velocity = (vx, vy)
+        elif self.bubble_timer <= 0.0 and self.anti_grav_timer <= 0.0 and not self.barrier_suspended:
+            # Planted stance anti-roll & anti-slide brake for ALL regular enemies resting on ledges/ground!
+            if abs(vx) > 2.5 and abs(vy) < 46.0:
+                if abs(vx) < 135.0:
+                    vx = vx * (0.74 ** (dt * 60.0))
+                    if abs(vx) < 9.0:
+                        vx = 0.0
+                    self.body.velocity = (vx, vy)
+                else:
+                    # High-speed knockback still flies & skids naturally, then brakes cleanly upright!
+                    self.body.velocity = (vx * (0.94 ** (dt * 60.0)), vy)
         if self.bubble_timer > 0.0:
             self.bubble_timer = max(0.0, self.bubble_timer - dt)
             self.bubble_phase += dt * 3.2
@@ -11730,11 +11757,11 @@ class NoelleWaterMagicEffect:
         self.dance_cooldowns: dict[int, float] = {}
         self.dance_sfx_tick = 0.0
 
-        # 6. ULTIMATE WATER MAGIC: LEVIATHAN state (Back-to-back shadow strikes up to 10.0 seconds!)
+        # 6. ULTIMATE WATER MAGIC: LEVIATHAN state (Smooth, readable back-to-back shadow strikes up to 10.0 seconds!)
         self.ult_started = False
         self.ult_blitz_elapsed = 0.0
         self.ult_max_blitz = 10.0
-        self.ult_strike_tick = 0.0
+        self.ult_strike_tick = 0.22
         self.ult_strike_count = 0
         self.ult_finishing = False
         self.ult_finish_elapsed = 0.0
@@ -11742,6 +11769,8 @@ class NoelleWaterMagicEffect:
         self.ult_focus_x = self.castle_cx
         self.ult_cur_x = self.roar_start_x
         self.ult_cur_y = max(235.0, self.castle_top_y + 40.0)
+        self.ult_dash_ex = self.ult_cur_x
+        self.ult_dash_ey = self.ult_cur_y
         self.ult_target_idx = 0
         # Active visual shadow streaks & afterimage silhouettes:
         # shadow_streaks: [x0, y0, x1, y1, age, max_age]
@@ -12346,24 +12375,28 @@ class NoelleWaterMagicEffect:
         elif self.skill_key == "ultimate_leviathan":
             awaken_dur = 0.55
             if t_act < awaken_dur:
-                self._move_noelle_to(self.roar_start_x, 225.0, dt, rate=14.0)
+                self._move_noelle_to(self.roar_start_x, 225.0, dt, rate=12.0)
                 self.ult_cur_x, self.ult_cur_y = self.roar_start_x, 225.0
+                self.ult_dash_ex, self.ult_dash_ey = self.roar_start_x, 225.0
                 self.ult_focus_x = self.castle_cx
             elif not self.ult_finishing:
                 if not self.ult_started:
                     self.ult_started = True
                     self.screen_flash = 0.34
                     game.sounds.play("noelle_transform_leviathan", volume=0.92, cooldown=0.0)  # type: ignore[attr-defined]
-                    game.particles.add_shake(18.0)  # type: ignore[attr-defined]
+                    game.particles.add_shake(16.0)  # type: ignore[attr-defined]
                 self.ult_blitz_elapsed += dt
                 self.ult_strike_tick += dt
+
+                # Smoothly glide Noelle along her current shadow-dash trajectory every frame (not instant blinking!)
+                self._move_noelle_to(self.ult_dash_ex, self.ult_dash_ey, dt, rate=12.5)
 
                 live_pigs = [p for p in game.pigs if p.alive]  # type: ignore[attr-defined]
                 live_blocks = [b for b in game.blocks if b.alive]  # type: ignore[attr-defined]
 
-                # Back-to-back shadow strikes every ~0.15s up to 10.0s!
-                if self.ult_strike_tick >= 0.15:
-                    self.ult_strike_tick -= 0.15
+                # Smooth, readable back-to-back shadow strikes every 0.30s up to 10.0s!
+                if self.ult_strike_tick >= 0.30:
+                    self.ult_strike_tick -= 0.30
                     target_entity = None
                     tx, ty = self.castle_cx, GROUND_Y - 160.0
                     if live_pigs:
@@ -12388,29 +12421,29 @@ class NoelleWaterMagicEffect:
                         dx = tx - self.ult_cur_x
                         dy = ty - self.ult_cur_y
                     ang = math.atan2(dy, dx)
-                    over = 160.0
+                    over = 155.0
                     ex = max(160.0, min(WORLD_WIDTH - 160.0, tx + math.cos(ang) * over))
                     ey = max(135.0, min(GROUND_Y - 58.0, ty + math.sin(ang) * over))
 
-                    # Record curved sakuga shadow-dash streak, shadow clones & starburst impact slash!
+                    # Record curved sakuga shadow-dash streak, lingering shadow clones & starburst impact slash!
                     bend = 1.0 if (self.ult_strike_count % 2 == 0) else -1.0
-                    self.shadow_streaks.append([self.ult_cur_x, self.ult_cur_y, ex, ey, 0.0, 0.96, bend])
-                    self.shadow_clones.append([self.ult_cur_x, self.ult_cur_y, ang, 0.0, 0.84])
-                    self.shadow_clones.append([ex, ey, ang, 0.0, 0.74])
-                    self.shadow_slashes.append([tx, ty, ang, 0.0, 0.68])
-                    if len(self.shadow_streaks) > 20:
+                    self.shadow_streaks.append([self.ult_cur_x, self.ult_cur_y, ex, ey, 0.0, 1.15, bend])
+                    self.shadow_clones.append([self.ult_cur_x, self.ult_cur_y, ang, 0.0, 1.05])
+                    self.shadow_clones.append([ex, ey, ang, 0.0, 0.92])
+                    self.shadow_slashes.append([tx, ty, ang, 0.0, 0.85])
+                    if len(self.shadow_streaks) > 18:
                         self.shadow_streaks.pop(0)
                     if len(self.shadow_clones) > 14:
                         self.shadow_clones.pop(0)
 
                     self.ult_cur_x, self.ult_cur_y = ex, ey
-                    self.ult_focus_x = self.ult_focus_x * 0.72 + tx * 0.28
+                    self.ult_dash_ex, self.ult_dash_ey = ex, ey
+                    self.ult_focus_x = self.ult_focus_x * 0.78 + tx * 0.22
                     self.ult_strike_count += 1
-                    self._move_noelle_to(ex, ey, 1.0, rate=60.0)
 
-                    game.sounds.play("noelle_shadow_strike", volume=0.75, cooldown=0.065)  # type: ignore[attr-defined]
-                    game.particles.add_shake(7.6)  # type: ignore[attr-defined]
-                    game.particles.spawn_noelle_water_burst(tx, ty, radius=30.0, mode="leviathan")  # type: ignore[attr-defined]
+                    game.sounds.play("noelle_shadow_strike", volume=0.75, cooldown=0.10)  # type: ignore[attr-defined]
+                    game.particles.add_shake(6.8)  # type: ignore[attr-defined]
+                    game.particles.spawn_noelle_water_burst(tx, ty, radius=32.0, mode="leviathan")  # type: ignore[attr-defined]
 
                     # Focused draconic shadow-lance strike damaging the target pig & surrounding castle walls!
                     for pig in list(game.pigs):  # type: ignore[attr-defined]
@@ -12418,9 +12451,9 @@ class NoelleWaterMagicEffect:
                             continue
                         px, py = float(pig.body.position.x), float(pig.body.position.y)
                         dist_p = math.hypot(px - tx, py - ty)
-                        if pig is target_entity or dist_p <= 136.0:
+                        if pig is target_entity or dist_p <= 142.0:
                             pig.panic = True
-                            dmg_p = max(78.0, pig.max_hp * (0.54 if pig is target_entity else 0.36))
+                            dmg_p = max(115.0, pig.max_hp * (0.66 if pig is target_entity else 0.44))
                             if pig.take_damage(dmg_p):
                                 game._destroy_pig(pig)  # type: ignore[attr-defined]
                                 game.particles.spawn_noelle_water_burst(px, py, radius=pig.radius * 1.8, mode="leviathan")  # type: ignore[attr-defined]
@@ -12428,9 +12461,9 @@ class NoelleWaterMagicEffect:
                         if not blk.alive:
                             continue
                         bx, by = float(blk.body.position.x), float(blk.body.position.y)
-                        if math.hypot(bx - tx, by - ty) <= 154.0:
+                        if math.hypot(bx - tx, by - ty) <= 162.0:
                             eff_m = max(0.25, blk.cfg["damage_scale"] * blk.level_damage_boost)
-                            if blk.take_damage(max(175.0, (blk.max_hp * 0.82) / eff_m)):
+                            if blk.take_damage(max(210.0, (blk.max_hp * 0.88) / eff_m)):
                                 game._destroy_block(blk)  # type: ignore[attr-defined]
 
                 # Finish cleanly once 10.0s cap is hit OR all pigs are defeated after a gratifying >= 2.0s blitz!

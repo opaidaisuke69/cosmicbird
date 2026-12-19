@@ -11,6 +11,7 @@ import pymunk
 
 from bird_art import draw_extra_bird
 from birds_extra import build_extra_bird_classes
+from cosmic_skills import CosmicSignatureFX
 from constants import (
     COLLISION_BIRD,
     GOLD,
@@ -25,6 +26,7 @@ from constants import (
     get_bird_points,
     get_bird_tier,
     get_bird_tier_color,
+    get_bird_tier_damage_mult,
     get_font,
     render_outlined_text,
 )
@@ -4081,6 +4083,10 @@ class Bird:
             return self.material_multipliers.get("iron", self.material_multipliers.get("stone", 1.0))
         return 1.0
 
+    def get_tier_damage_mult(self) -> float:
+        """Return this bird's strict Tier damage multiplier (Common 0.80x -> Legendary 3.15x)."""
+        return get_bird_tier_damage_mult(self.bird_key)
+
     def begin_death_poof(self) -> None:
         """Start the brief comical pre-pop swell before harmless explosion poof (ZERO damage)."""
         if self.alive and not self.dying and not self.poofed:
@@ -4123,119 +4129,13 @@ class Bird:
         self.ability_used = True
         self.ability_pop_timer = 0.24
         game.sounds.play_ability_for_bird(self.bird_key)
-        self._do_ability(game)
-        # Tier-Scaled Overpowered Cosmic Skill Surge & Animated FX for ALL 50 non-collab Cosmic Birds!
-        if self.bird_key not in _COLLAB_BIRD_KEYS:
-            self._apply_tier_cosmic_overpower(game)
+        prev_tm = getattr(game, "_active_ability_tier_mult", 1.0)
+        game._active_ability_tier_mult = self.get_tier_damage_mult()
+        try:
+            self._do_ability(game)
+        finally:
+            game._active_ability_tier_mult = prev_tm
         return True
-
-    def _apply_tier_cosmic_overpower(self, game: Game) -> None:
-        """Unleash tier-scaled OVERPOWERED Cosmic destruction + rich animated VFX for all 50 non-collab Cosmic Birds!
-        - Common (1PT): Tactical Kinetic Surge + Shockwave
-        - Rare (2PT): Elemental Overdrive Blast + Twin Energy Slashes + Homing Arcs
-        - Epic (3PT): Cataclysmic Mastery — 2 Towering Sky Pillars + 4 Chain Bolts + Armor-Shattering Wave
-        - Exotic (4PT): Astral Annihilation — 3 Sky Pillars + 4 Radial Cosmic Beams + Singularity Vortex + Screen Flash
-        - Legendary (5PT): GOD-TIER PANTHEON ULTIMATE — 5 Celestial Pillars + 8-Way Starburst Beams + Cataclysmic Wave!"""
-        px, py = self.get_pos()
-        tier = get_bird_tier(self.bird_key)
-        col = self.primary_color
-        tcol = get_bird_tier_color(tier)
-        game.particles.spawn_cosmic_tier_burst(px, py, col, tier)
-
-        # Pick live target anchors ahead of the bird (prioritizing intact towers, bosses & exposed pigs!)
-        target_xs: list[float] = []
-        cand_ents = [p for p in game.pigs if p.alive] + [b for b in game.blocks if b.alive]
-        if cand_ents:
-            cand_ents.sort(key=lambda e: abs(float(e.body.position.x) - (px + 180.0)))
-            for ent in cand_ents:
-                ex = float(ent.body.position.x)
-                if all(abs(ex - ox) >= 88.0 for ox in target_xs):
-                    target_xs.append(ex)
-                if len(target_xs) >= 5:
-                    break
-        while len(target_xs) < 5:
-            target_xs.append(max(420.0, min(WORLD_WIDTH - 90.0, px + 110.0 + len(target_xs) * 120.0)))
-
-        if tier == "Common":
-            # Common (1 PT): Crisp Tactical Kinetic Surge — punchy local shockwave & energy slash!
-            game.apply_radial_impulse(px, py, radius=135.0, force=1150.0, damage=105.0, chain_tnt=True)
-            game.particles.spawn_slash_arc(px, py, radius=92.0, angle=0.0, color=col, duration=0.30)
-            game.particles.add_shake(8.0)
-
-        elif tier == "Rare":
-            # Rare (2 PT): Elemental Overdrive — dual crescent slashes + wider overdrive wave + 2 elemental bolts!
-            game.apply_radial_impulse(px, py, radius=195.0, force=1550.0, damage=185.0, chain_tnt=True)
-            game.particles.spawn_slash_arc(px, py, radius=128.0, angle=-0.35, color=col, duration=0.34)
-            game.particles.spawn_slash_arc(px, py, radius=128.0, angle=0.35, color=tcol, duration=0.34)
-            affectable = game.get_affectable_pigs((px, py))
-            zapped = 0
-            for ent in list(game.blocks) + list(game.pigs):
-                if not ent.alive or zapped >= 3:
-                    continue
-                if hasattr(ent, "tier") and id(ent) not in affectable:
-                    continue
-                ex, ey = float(ent.body.position.x), float(ent.body.position.y)
-                if math.hypot(ex - px, ey - py) <= 320.0:
-                    game.particles.spawn_lightning((px, py), (ex, ey), color=col, duration=0.34)
-                    if hasattr(ent, "tier"):
-                        if ent.take_damage(145.0):
-                            game._destroy_pig(ent)
-                    else:
-                        if ent.take_damage(165.0):
-                            game._destroy_block(ent)
-                    zapped += 1
-            game.particles.add_shake(12.0)
-
-        elif tier == "Epic":
-            # Epic (3 PT): Cataclysmic Mastery — 2 Towering Sky Pillars + Swirling Vortex + 4 Chain Strikes!
-            game.apply_radial_impulse(px, py, radius=255.0, force=1950.0, damage=280.0, chain_tnt=True)
-            game.particles.spawn_vortex(px, py, radius=210.0, color=col, duration=0.52)
-            for tx in target_xs[:2]:
-                game.particles.spawn_sky_pillar(tx, color=col, width=62, duration=0.55)
-                game.apply_radial_impulse(tx, GROUND_Y - 120.0, radius=155.0, force=1450.0, damage=215.0, chain_tnt=True)
-            affectable = game.get_affectable_pigs((px, py))
-            zapped = 0
-            for ent in list(game.blocks) + list(game.pigs):
-                if not ent.alive or zapped >= 4:
-                    continue
-                if hasattr(ent, "tier") and id(ent) not in affectable:
-                    continue
-                ex, ey = float(ent.body.position.x), float(ent.body.position.y)
-                if math.hypot(ex - px, ey - py) <= 410.0:
-                    game.particles.spawn_lightning((px, py), (ex, ey), color=tcol, duration=0.38)
-                    if hasattr(ent, "tier"):
-                        if ent.take_damage(210.0):
-                            game._destroy_pig(ent)
-                    else:
-                        if ent.take_damage(240.0):
-                            game._destroy_block(ent)
-                    zapped += 1
-            game.particles.add_shake(16.0)
-
-        elif tier == "Exotic":
-            # Exotic (4 PT): Astral Annihilation — 3 Towering Astral Pillars + 4 Piercing Beams + 330px Cataclysm!
-            game.apply_radial_impulse(px, py, radius=335.0, force=2450.0, damage=430.0, chain_tnt=True)
-            for ang_d in (-28.0, 0.0, 28.0, 180.0):
-                ang = math.radians(ang_d)
-                game.particles.spawn_beam((px, py), (px + math.cos(ang) * 440.0, py + math.sin(ang) * 440.0), color=col, width=16, duration=0.42)
-            for tx in target_xs[:3]:
-                game.particles.spawn_sky_pillar(tx, color=col, width=74, duration=0.62)
-                game.apply_radial_impulse(tx, GROUND_Y - 140.0, radius=185.0, force=1850.0, damage=310.0, chain_tnt=True)
-            game.particles.spawn_slash_arc(px, py, radius=175.0, angle=0.0, color=tcol, duration=0.40)
-            game.particles.add_shake(22.0)
-
-        elif tier == "Legendary":
-            # Legendary (5 PT — Divine Cosmic Guardians): GOD-TIER PANTHEON ULTIMATE!
-            # 5 Towering Celestial Sky Pillars + 8-Way Starburst Beams + Colossal 420px Pantheon Shockwave!
-            game.apply_radial_impulse(px, py, radius=420.0, force=2950.0, damage=620.0, chain_tnt=True)
-            for ang_d in range(0, 360, 45):
-                ang = math.radians(ang_d)
-                game.particles.spawn_beam((px, py), (px + math.cos(ang) * 480.0, py + math.sin(ang) * 480.0), color=GOLD if ang_d % 90 == 0 else col, width=18, duration=0.48)
-            for tx in target_xs[:5]:
-                game.particles.spawn_sky_pillar(tx, color=col, width=82, duration=0.70)
-                game.apply_radial_impulse(tx, GROUND_Y - 160.0, radius=210.0, force=2150.0, damage=390.0, chain_tnt=True)
-            game.particles.spawn_slash_arc(px, py, radius=220.0, angle=0.0, color=GOLD, duration=0.45)
-            game.particles.add_shake(26.0)
 
     def _do_ability(self, game: Game) -> None:
         raise NotImplementedError
@@ -4756,8 +4656,10 @@ class YamiBird(Bird):
         self.dark_magic_done = False
 
     def activate_devil_union(self, game: Game) -> bool:
-        """Transform Yami on the slingshot into God-Tier DEVIL UNION: SUPREME DEVIL ADRAMELECH!"""
+        """Transform Yami on the slingshot into God-Tier DEVIL UNION: SUPREME DEVIL ADRAMELECH! (Requires Spirit-Devil Elixir)"""
         if self.launched or not self.alive or self.devil_union:
+            return False
+        if not game.consume_union_elixir("DEVIL UNION"):
             return False
         self.devil_union = True
         self.devil_transform_timer = self.TRANSFORM_DUR
@@ -5317,8 +5219,10 @@ class YunoBird(Bird):
         self.wind_magic_done = False
 
     def activate_spirit_dive(self, game: Game) -> bool:
-        """Transform Yuno on the slingshot into God-Tier Spirit Dive Yuno (unlocking 4-Card Spirit Magic Selection!)."""
+        """Transform Yuno on the slingshot into God-Tier Spirit Dive Yuno (Requires Spirit-Devil Elixir!)."""
         if self.launched or not self.alive or self.spirit_dive:
+            return False
+        if not game.consume_union_elixir("SPIRIT DIVE"):
             return False
         self.spirit_dive = True
         self.spirit_transform_timer = self.TRANSFORM_DUR
@@ -5815,8 +5719,10 @@ class AstaBird(Bird):
         self.anti_magic_done = False
 
     def activate_devil_union(self, game: Game) -> bool:
-        """Transform Asta on the slingshot into God-Tier Devil Union Mode with Liebe (unlocking 3-Card Devil Union Selection!)."""
+        """Transform Asta on the slingshot into God-Tier Devil Union Mode with Liebe (Requires Spirit-Devil Elixir!)."""
         if self.launched or not self.alive or self.devil_union:
+            return False
+        if not game.consume_union_elixir("DEVIL UNION"):
             return False
         self.devil_union = True
         self.devil_transform_timer = self.TRANSFORM_DUR
@@ -6343,13 +6249,18 @@ class NoelleBird(Bird):
         self.water_magic_effect: object | None = None
         self.chosen_skill: str | None = None
         self.water_magic_done: bool = False
+        self.elixir_paid: bool = False
 
     TRANSFORM_DUR: float = 1.90
 
     def transform_form(self, form_key: str, game: Game) -> bool:
-        """Transform Noelle Silva on the slingshot into one of her 3 Royal Water Magic / Spirit Dive forms!"""
+        """Transform Noelle Silva on the slingshot into one of her 3 Royal Water Magic / Spirit Dive forms! (Requires Spirit-Devil Elixir)"""
         if self.launched or not self.alive or form_key not in self.TRANSFORMS:
             return False
+        if not self.elixir_paid:
+            if not game.consume_union_elixir("SPIRIT DIVE / VALKYRIE"):
+                return False
+            self.elixir_paid = True
         self.noelle_form = form_key
         self.noelle_transform_timer = self.TRANSFORM_DUR
         self.impact_squash_timer = 0.34
@@ -6991,9 +6902,19 @@ class SolarisBird(Bird):
                     else:
                         self.massive_target_x = self._meteor_xs[1] if len(self._meteor_xs) > 1 else 1550.0
                         self.massive_target_y = GROUND_Y - 120.0
-                    game.particles.spawn_beam((self.massive_target_x, 0.0), (self.massive_target_x, self.massive_target_y), color=(255, 148, 32), width=24, duration=0.34)
-                    game.particles.spawn_ring(self.massive_target_x, self.massive_target_y, 92.0, GOLD, duration=0.34, width=6, fill_alpha=55)
-                    game.particles.spawn_text(self.massive_target_x, max(95.0, self.massive_target_y - 72.0), "MASSIVE METEOR!", (255, 224, 92), size=28, duration=0.95)
+                    # Blazing Celestial Sun-Corona Mandala & Target Lock Lotus (NO LASER BEAM!)
+                    game.tier_skills.append(
+                        CosmicSignatureFX(
+                            "solaris",
+                            self.massive_target_x,
+                            self.massive_target_y,
+                            duration=1.15,
+                            color=GOLD,
+                            targets=[(self.massive_target_x, self.massive_target_y)],
+                        )
+                    )
+                    game.particles.spawn_ring(self.massive_target_x, self.massive_target_y, 118.0, GOLD, duration=0.40, width=7, fill_alpha=68)
+                    game.particles.spawn_text(self.massive_target_x, max(95.0, self.massive_target_y - 72.0), "MASSIVE SUN METEOR!", (255, 224, 92), size=28, duration=0.95)
                     game.sounds.play("star_ping", volume=0.92, cooldown=0.0)
 
         # Phase 2: Drop 1 MASSIVE Sun Meteor straight vertically onto the HIGHEST Pig!
@@ -7041,8 +6962,8 @@ class SeraphBird(Bird):
     name = "Seraph"
     classification = "Seraphim"
     ability_name = "Heavenly Judgement"
-    ability_hint = "Splits into 5 radiant Seraphim + calls down 4 Sky Pillars of Light!"
-    strength_hint = "GOD-TIER Sky Smite & Swarm"
+    ability_hint = "Splits into 5 radiant Seraphim + plunges 4 Colossal Archangel Swords!"
+    strength_hint = "GOD-TIER Archangel Swords & Swarm"
     base_radius = 18.0
     base_mass = 2.8
     primary_color = (108, 208, 255)
@@ -7081,64 +7002,45 @@ class SeraphBird(Bird):
             clone.launch(self.space, (sx_c, sy_c), (math.cos(ang) * speed, math.sin(ang) * speed), collision_group=split_group)
             game.active_birds.append(clone)
 
-        # 2. Call down 4 colossal Heavenly Pillars of Light straight from heaven onto Pigs & Towers!
+        # 2. Unfurl 6 Archangel Wings & plunge 4 Colossal Descending Excalibur Swords (ZERO LASERS!)
         alive_pigs = [p for p in game.pigs if p.alive]
-        prio = {"emperor": 4, "king": 3, "knight": 2, "helmet": 1, "minion": 0}
+        prio = {"boss": 6, "miniboss": 5, "emperor": 4, "king": 3, "knight": 2, "helmet": 1, "minion": 0}
         alive_pigs.sort(key=lambda p: (prio.get(p.tier, 0), -abs(float(p.body.position.x) - (px + 260.0))), reverse=True)
         chosen_xs: list[float] = []
         for p in alive_pigs:
             tx = float(p.body.position.x)
-            if all(abs(tx - cx) > 70.0 for cx in chosen_xs):
+            if all(abs(tx - cx) > 76.0 for cx in chosen_xs):
                 chosen_xs.append(tx)
             if len(chosen_xs) >= 4:
                 break
         while len(chosen_xs) < 4:
             chosen_xs.append(max(500.0, min(WORLD_WIDTH - 140.0, px + 140.0 + len(chosen_xs) * 145.0)))
 
-        self.pillar_xs = chosen_xs
-        self.pillar_timer = 0.62
-        for tx in chosen_xs:
-            affectable = game.get_affectable_pigs((tx, 0.0))
-            game.particles.spawn_beam((tx, 0.0), (tx, GROUND_Y), color=(196, 246, 255), width=26, duration=0.52)
-            game.particles.spawn_beam((tx, 0.0), (tx, GROUND_Y), color=GOLD, width=12, duration=0.45)
-            game.particles.spawn_ring(tx, GROUND_Y - 24.0, 155.0, (176, 238, 255), duration=0.38, width=8, fill_alpha=75)
-            # Smite every block & exposed pig inside the vertical Heavenly Pillar column!
-            for blk in list(game.blocks):
-                if blk.alive and abs(float(blk.body.position.x) - tx) <= 56.0:
-                    blk.body.apply_impulse_at_world_point((0.0, 950.0), blk.body.position)
-                    if blk.take_damage(260.0):
-                        game._destroy_block(blk)
-            for pig in list(game.pigs):
-                if pig.alive and abs(float(pig.body.position.x) - tx) <= 64.0:
-                    if id(pig) not in affectable:
-                        game.can_affect_pig(pig, (tx, 0.0), show_shield=True)
-                        continue
-                    if pig.take_damage(290.0):
-                        game._destroy_pig(pig)
-
-        game.particles.spawn_ring(px, py, 140.0, (186, 242, 255), duration=0.34, width=8, fill_alpha=75)
-        game.particles.spawn_ring(px, py, 92.0, GOLD, duration=0.26, width=6, fill_alpha=65)
+        swords = [
+            {"tx": tx, "ty": float(GROUND_Y) - 46.0, "y": -140.0, "launch_t": 0.14 + i * 0.16, "hit": False}
+            for i, tx in enumerate(chosen_xs)
+        ]
+        game.tier_skills.append(
+            CosmicSignatureFX(
+                "seraph",
+                px,
+                py,
+                duration=1.55,
+                color=(158, 238, 255),
+                targets=[(tx, float(GROUND_Y) - 46.0) for tx in chosen_xs],
+                extra={"swords": swords},
+            )
+        )
+        game.particles.spawn_ring(px, py, 155.0, (186, 242, 255), duration=0.36, width=8, fill_alpha=75)
+        game.particles.spawn_ring(px, py, 102.0, GOLD, duration=0.28, width=6, fill_alpha=68)
         game.particles.add_shake(18.0)
-        game.particles.spawn_feathers(px, py, WHITE, count=18)
-        game.particles.spawn_text(px, py - 38, "HEAVENLY JUDGEMENT!", (212, 248, 255), size=26)
+        game.particles.spawn_feathers(px, py, WHITE, count=20)
+        game.particles.spawn_text(px, py - 38, "ARCHANGEL JUDGEMENT!", (212, 248, 255), size=27)
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)
-        if self.pillar_timer > 0.0:
-            self.pillar_timer = max(0.0, self.pillar_timer - dt)
 
     def draw(self, surface: pygame.Surface, cam_x: float) -> None:
-        if self.pillar_timer > 0.0 and self.pillar_xs:
-            t = self.pillar_timer / 0.62
-            pw = max(14, int(52 * t))
-            for tx in self.pillar_xs:
-                sx = int(tx - cam_x)
-                if -80 <= sx <= SCREEN_WIDTH + 80:
-                    col_s = pygame.Surface((pw + 24, int(GROUND_Y)), pygame.SRCALPHA)
-                    cx_l = (pw + 24) // 2
-                    pygame.draw.rect(col_s, (168, 236, 255, int(115 * t)), (cx_l - pw // 2, 0, pw, int(GROUND_Y)))
-                    pygame.draw.rect(col_s, (255, 242, 168, int(185 * t)), (cx_l - pw // 4, 0, max(4, pw // 2), int(GROUND_Y)))
-                    surface.blit(col_s, (sx - cx_l, 0))
         super().draw(surface, cam_x)
 
 
@@ -7196,19 +7098,26 @@ class ZeusBird(Bird):
         targets.sort(key=lambda item: (item[0], item[1]))
 
         prev_pt = (px, py)
+        tm = self.get_tier_damage_mult()
+        spear_tgts: list[tuple[float, float]] = []
         for _, _, ent in targets[:10]:
             if not ent.alive:
                 continue
             ex, ey = float(ent.body.position.x), float(ent.body.position.y)
+            if len(spear_tgts) < 5:
+                spear_tgts.append((ex, ey))
             game.particles.spawn_lightning(prev_pt, (ex, ey), color=(255, 242, 92))
             game.particles.spawn_ring(ex, ey, 65.0, (168, 244, 255), duration=0.22, width=5, fill_alpha=65)
             prev_pt = (ex, ey)
             if hasattr(ent, "tier"):
-                if ent.take_damage(235.0):
+                if ent.take_damage(215.0 * tm):
                     game._destroy_pig(ent)
             else:
-                if ent.take_damage(230.0):
+                if ent.take_damage(210.0 * tm):
                     game._destroy_block(ent)
+        while len(spear_tgts) < 5:
+            spear_tgts.append((max(520.0, min(WORLD_WIDTH - 100.0, px + 140.0 + len(spear_tgts) * 110.0)), float(GROUND_Y) - 64.0))
+        game.tier_skills.append(CosmicSignatureFX("zeus", px, py, duration=1.35, color=GOLD, targets=spear_tgts))
 
         game.particles.spawn_ring(px, py, 165.0, GOLD, duration=0.34, width=9, fill_alpha=80)
         game.particles.spawn_ring(px, py, 110.0, (168, 248, 255), duration=0.26, width=6, fill_alpha=70)
@@ -7311,14 +7220,16 @@ class HadesBird(Bird):
         space_ref = self.space
         self.remove_from_space()
         # 1. Colossal 390px Stygian Soulfire Nova!
-        game.trigger_explosion(px, py, radius=390.0, force=3000.0, damage=400.0, shake=28.0, label="SOULFIRE NOVA!")
+        game.trigger_explosion(px, py, radius=390.0, force=3000.0, damage=340.0, shake=28.0, label="SOULFIRE NOVA!", tier_mult=self.get_tier_damage_mult())
         game.particles.spawn_ring(px, py, 410.0, (76, 224, 255), duration=0.48, width=12, fill_alpha=88)
         game.particles.spawn_ring(px, py, 300.0, (148, 72, 255), duration=0.40, width=10, fill_alpha=80)
-        # 2. 5 Underworld Soulfire Geyser Beams erupting from beneath castles!
+        # 2. 5 Roaring Spectral Underworld Soul-Flame Geysers erupting organically from beneath castles (ZERO LASERS!)
+        geyser_pts: list[tuple[float, float]] = []
         for dx in (-220.0, -110.0, 0.0, 110.0, 220.0):
             gx = max(380.0, min(WORLD_WIDTH - 120.0, px + dx))
-            game.particles.spawn_beam((gx, GROUND_Y), (gx, GROUND_Y - 340.0), color=(76, 218, 255), width=18, duration=0.44)
-            game.apply_radial_impulse(gx, GROUND_Y - 55.0, radius=135.0, force=1450.0, damage=190.0, chain_tnt=True)
+            geyser_pts.append((gx, float(GROUND_Y)))
+            game.apply_radial_impulse(gx, GROUND_Y - 55.0, radius=145.0, force=1550.0, damage=175.0, chain_tnt=True, tier_mult=self.get_tier_damage_mult())
+        game.tier_skills.append(CosmicSignatureFX("hades", px, py, duration=1.22, color=(86, 226, 255), targets=geyser_pts))
         # 3. Scatter 3 explosive Stygian Soul Orbs!
         if space_ref is not None:
             for ang_deg in (-55.0, -25.0, 10.0):
@@ -7503,8 +7414,17 @@ class AthenaBird(Bird):
                     self.great_arrow_x = float(live_b[len(live_b) // 2].body.position.x) if live_b else self.portal_x
                 else:
                     self.great_arrow_x = self.portal_x
-                game.particles.spawn_beam((self.great_arrow_x, 0.0), (self.great_arrow_x, GROUND_Y), color=GOLD, width=18, duration=0.28)
-                game.particles.spawn_text(self.great_arrow_x, 125.0, "GREAT ARROW!", (255, 244, 152), size=28, duration=0.95)
+                game.tier_skills.append(
+                    CosmicSignatureFX(
+                        "athena",
+                        self.great_arrow_x,
+                        float(GROUND_Y) - 65.0,
+                        duration=0.95,
+                        color=GOLD,
+                        targets=[(self.great_arrow_x, float(GROUND_Y) - 65.0)],
+                    )
+                )
+                game.particles.spawn_text(self.great_arrow_x, 125.0, "GODDESS GREAT ARROW!", (255, 244, 152), size=28, duration=0.95)
                 game.sounds.play("star_ping", volume=0.90, cooldown=0.0)
 
         # Phase 2: Drop the COLOSSAL OLYMPIAN GREAT ARROW straight down through every wall!
@@ -7590,7 +7510,7 @@ class ChronosBird(Bird):
         if self.shape is not None:
             self.shape.sensor = True
 
-        # Summon 1 colossal Chrono Sphere centered on Chronos expanding for 1.5 seconds -> explodes Chronos + all pigs inside!
+        # Summon 1 colossal Chrono Sphere centered on Chronos expanding for 1.5 seconds -> time-vanish Chronos + pigs inside!
         game.chrono_spheres.append(
             ChronoSphere(
                 px,
@@ -7598,11 +7518,12 @@ class ChronosBird(Bird):
                 owner_bird=self,
                 duration=1.5,
                 start_radius=44.0,
-                max_radius=365.0,
-                damage=420.0,
-                force=2900.0,
+                max_radius=375.0,
+                damage=420.0 * self.get_tier_damage_mult(),
+                force=2950.0,
             )
         )
+        game.tier_skills.append(CosmicSignatureFX("chronos", px, py, duration=1.5, color=(112, 252, 242)))
 
         game.particles.spawn_ring(px, py, 145.0, GOLD, duration=0.32, width=7, fill_alpha=70)
         game.particles.spawn_ring(px, py, 95.0, (112, 252, 242), duration=0.26, width=5, fill_alpha=65)
@@ -7673,11 +7594,12 @@ class OrangeBird(Bird):
         px, py = self.get_pos()
         self.inflate_phase = "expanding"
         self.phase_timer = 0.0
-        game.apply_radial_impulse(px, py, radius=165.0, force=1680.0, damage=96.0)
-        game.particles.spawn_ring(px, py, 145.0, (255, 166, 48), duration=0.32, width=8, fill_alpha=75)
+        game.apply_radial_impulse(px, py, radius=185.0, force=1820.0, damage=115.0)
+        game.tier_skills.append(CosmicSignatureFX("orange", px, py, duration=0.72, color=(255, 166, 48)))
+        game.particles.spawn_ring(px, py, 165.0, (255, 166, 48), duration=0.34, width=8, fill_alpha=75)
         game.particles.spawn_feathers(px, py, self.primary_color, count=14)
-        game.particles.add_shake(11.0)
-        game.particles.spawn_text(px, py - 48, "INFLATE x3!", (255, 178, 58), size=24)
+        game.particles.add_shake(12.0)
+        game.particles.spawn_text(px, py - 48, "COLOSSAL INFLATE!", (255, 178, 58), size=24)
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)
@@ -7746,9 +7668,10 @@ class SilverBird(Bird):
         self.loop_center = (px, py - self.loop_radius)
         self.loop_start_angle = math.pi * 0.5
         self.body.velocity = (0.0, 0.0)
-        game.particles.spawn_ring(px, py, 70.0, (214, 224, 240), duration=0.24, width=5, fill_alpha=50)
-        game.particles.spawn_feathers(px, py, self.primary_color, count=10)
-        game.particles.spawn_text(px, py - 38, "LOOP SLAM!", (224, 234, 248), size=22)
+        game.tier_skills.append(CosmicSignatureFX("silver", px, py, duration=0.68, color=(214, 224, 240)))
+        game.particles.spawn_ring(px, py, 78.0, (214, 224, 240), duration=0.26, width=5, fill_alpha=55)
+        game.particles.spawn_feathers(px, py, self.primary_color, count=12)
+        game.particles.spawn_text(px, py - 38, "SILVER COMET SLAM!", (224, 234, 248), size=23)
 
     def on_collision(self, game: Game, other: object, impulse: float) -> None:
         was_slamming = self.slam_phase == "slam"
@@ -7756,11 +7679,11 @@ class SilverBird(Bird):
         if was_slamming:
             self.slam_phase = "impacted"
             px, py = self.get_pos()
-            game.apply_radial_impulse(px, py, radius=145.0, force=1420.0, damage=150.0)
-            game.particles.spawn_ring(px, py, 145.0, (226, 236, 250), duration=0.32, width=9, fill_alpha=75)
-            game.particles.spawn_impact_dust(px, py, intensity=2.4)
-            game.particles.add_shake(13.5)
-            game.particles.spawn_text(px, py - 32, "CRUSH!", WHITE, size=24)
+            game.apply_radial_impulse(px, py, radius=175.0, force=1650.0, damage=175.0, tier_mult=self.get_tier_damage_mult())
+            game.particles.spawn_ring(px, py, 175.0, (226, 236, 250), duration=0.35, width=9, fill_alpha=75)
+            game.particles.spawn_impact_dust(px, py, intensity=2.6)
+            game.particles.add_shake(15.0)
+            game.particles.spawn_text(px, py - 32, "METEOR CRUSH!", WHITE, size=25)
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)
@@ -7839,20 +7762,21 @@ class PinkBird(Bird):
                     pig.body.apply_impulse_at_world_point((0.0, -260.0 * pig.body.mass), pig.body.position)
                     lifted += 1
 
+        game.tier_skills.append(CosmicSignatureFX("pink", px, py, duration=0.88, color=(255, 156, 218)))
         game.particles.spawn_ring(px, py, radius, (255, 148, 212), duration=0.38, width=8, fill_alpha=65)
         game.particles.spawn_ring(px, py, radius * 0.65, (186, 240, 255), duration=0.28, width=5, fill_alpha=45)
         game.particles.spawn_feathers(px, py, self.primary_color, count=12)
-        game.particles.spawn_text(px, py - 34, f"BUBBLE LIFT! ({lifted})" if lifted else "BUBBLE POP!", (255, 168, 224), size=22)
+        game.particles.spawn_text(px, py - 34, f"SOAP-BUBBLE STORM! ({lifted})" if lifted else "BUBBLE POP!", (255, 168, 224), size=22)
 
 
 class CrimsonBird(Bird):
-    """10. Crimson (Titan) - Colossal heavy juggernaut that unleashes a castle-toppling seismic quake."""
+    """10. Crimson (Titan) - Colossal heavy juggernaut that unleashes 5 jagged stone-spike Earthbreaker waves!"""
 
     bird_key = "crimson"
     name = "Goliath"
     classification = "Titan"
-    ability_name = "Seismic Quake"
-    ability_hint = "Surges forward & triggers a massive castle-shaking quake"
+    ability_name = "Titan Earthbreaker"
+    ability_hint = "Surges forward unleashing 5 jagged stone-spike earthbreaker waves!"
     strength_hint = "Crushes ALL materials"
     base_radius = 28.0
     base_mass = 8.8
@@ -7867,9 +7791,10 @@ class CrimsonBird(Bird):
             return
         px, py = self.get_pos()
         vx, vy = self.get_velocity()
-        self.body.velocity = (vx + 220.0, vy + 240.0)
+        tm = self.get_tier_damage_mult()
+        self.body.velocity = (vx + 240.0, vy + 240.0)
         # Wide seismic tremor rattling an entire fortress!
-        r_sq = 330.0 * 330.0
+        r_sq = 365.0 * 365.0
         affectable_pigs = game.get_affectable_pigs((px, py))
         for idx, block in enumerate(list(game.blocks)):
             if not block.alive:
@@ -7878,10 +7803,10 @@ class CrimsonBird(Bird):
             dy = float(block.body.position.y) - py
             if dx * dx + dy * dy <= r_sq:
                 dist = max(20.0, math.hypot(dx, dy))
-                fac = max(0.25, 1.0 - dist / 330.0)
-                jolt_x = (1.0 if idx % 2 == 0 else -1.0) * 620.0 * fac + (dx / dist) * 480.0 * fac
-                block.body.apply_impulse_at_world_point((jolt_x, -540.0 * fac), block.body.position)
-                if block.take_damage(78.0 * fac):
+                fac = max(0.28, 1.0 - dist / 365.0)
+                jolt_x = (1.0 if idx % 2 == 0 else -1.0) * 680.0 * fac + (dx / dist) * 520.0 * fac
+                block.body.apply_impulse_at_world_point((jolt_x, -580.0 * fac), block.body.position)
+                if block.take_damage(96.0 * tm * fac):
                     game._destroy_block(block)
         for pig in list(game.pigs):
             if not pig.alive:
@@ -7889,42 +7814,44 @@ class CrimsonBird(Bird):
             dx = float(pig.body.position.x) - px
             dy = float(pig.body.position.y) - py
             if dx * dx + dy * dy <= r_sq:
-                if id(pig) not in affectable_pigs:
+                if (not pig.is_boss and not pig.is_miniboss) and id(pig) not in affectable_pigs:
                     game.can_affect_pig(pig, (px, py), show_shield=True)
                     continue
                 dist = max(20.0, math.hypot(dx, dy))
-                fac = max(0.25, 1.0 - dist / 330.0)
-                pig.body.apply_impulse_at_world_point(((dx / dist) * 420.0 * fac, -460.0 * fac), pig.body.position)
-                if pig.take_damage(88.0 * fac):
+                fac = max(0.28, 1.0 - dist / 365.0)
+                pig.body.apply_impulse_at_world_point(((dx / dist) * 460.0 * fac, -490.0 * fac), pig.body.position)
+                if pig.take_damage(105.0 * tm * fac):
                     game._destroy_pig(pig)
 
-        game.particles.spawn_ring(px, py, 320.0, (226, 74, 58), duration=0.42, width=11, fill_alpha=60)
-        game.particles.spawn_ring(px, py, 200.0, (255, 198, 92), duration=0.30, width=7, fill_alpha=55)
-        game.particles.spawn_feathers(px, py, self.primary_color, count=14)
-        game.particles.add_shake(19.0)
-        game.particles.spawn_text(px, py - 44, "SEISMIC QUAKE!", (255, 118, 96), size=26)
+        game.tier_skills.append(CosmicSignatureFX("crimson", px, py, duration=1.05, color=(238, 68, 56)))
+        game.particles.spawn_ring(px, py, 350.0, (226, 74, 58), duration=0.45, width=11, fill_alpha=65)
+        game.particles.spawn_ring(px, py, 220.0, (255, 198, 92), duration=0.32, width=7, fill_alpha=58)
+        game.particles.spawn_feathers(px, py, self.primary_color, count=16)
+        game.particles.add_shake(21.0)
+        game.particles.spawn_text(px, py - 44, "TITAN EARTHBREAKER!", (255, 118, 96), size=26)
 
 
 class CyanBird(Bird):
-    """11. Cyan (Cryo) - Freezes nearby Wood & Stone blocks into fragile Ice/Glass!"""
+    """11. Cyan (Cryo) - Unfurls a 6-Pointed Ice Snowflake Mandala freezing Stone & Wood into brittle Glass!"""
 
     bird_key = "cyan"
     name = "Glacius"
     classification = "Cryo"
-    ability_name = "Flash Freeze"
-    ability_hint = "Converts nearby Stone & Wood blocks into fragile Glass/Ice"
+    ability_name = "Permafrost Crown"
+    ability_hint = "Unfurls an Ice Snowflake Mandala converting Stone & Wood into brittle Glass!"
     strength_hint = "Turns Stone into fragile Ice"
     base_radius = 19.0
     base_mass = 2.9
     primary_color = (72, 194, 242)
-    material_multipliers = {"glass": 2.4, "wood": 1.25, "stone": 1.15, "tnt": 1.3}
+    material_multipliers = {"glass": 2.4, "wood": 1.35, "stone": 1.25, "tnt": 1.4}
 
     def can_activate_ability(self) -> bool:
         return self.launched and self.alive and not self.ability_used and (not self.has_collided or self.time_since_collision < 0.75)
 
     def _do_ability(self, game: Game) -> None:
         px, py = self.get_pos()
-        radius = 215.0
+        tm = self.get_tier_damage_mult()
+        radius = 245.0
         r_sq = radius * radius
         frozen_count = 0
         affectable_pigs = game.get_affectable_pigs((px, py))
@@ -7937,7 +7864,7 @@ class CyanBird(Bird):
                 if block.convert_to_glass():
                     frozen_count += 1
                     game.particles.spawn_material_burst(float(block.body.position.x), float(block.body.position.y), "glass", count=5)
-                if block.take_damage(26.0):
+                if block.take_damage(38.0 * tm):
                     game._destroy_block(block)
         for pig in list(game.pigs):
             if not pig.alive:
@@ -7948,15 +7875,16 @@ class CyanBird(Bird):
                 if id(pig) not in affectable_pigs:
                     game.can_affect_pig(pig, (px, py), show_shield=True)
                     continue
-                pig.apply_frost(2.6)
-                if pig.take_damage(42.0):
+                pig.apply_frost(3.0)
+                if pig.take_damage(56.0 * tm):
                     game._destroy_pig(pig)
 
-        game.particles.spawn_ring(px, py, radius, (132, 232, 255), duration=0.40, width=10, fill_alpha=80)
-        game.particles.spawn_ring(px, py, radius * 0.65, WHITE, duration=0.28, width=5, fill_alpha=65)
-        game.particles.spawn_material_burst(px, py, "glass", count=18)
-        game.particles.add_shake(8.0)
-        game.particles.spawn_text(px, py - 36, f"FLASH FREEZE! ({frozen_count})" if frozen_count else "FROST NOVA!", (168, 242, 255), size=23)
+        game.tier_skills.append(CosmicSignatureFX("cyan", px, py, duration=0.92, color=(132, 232, 255)))
+        game.particles.spawn_ring(px, py, radius, (132, 232, 255), duration=0.42, width=10, fill_alpha=80)
+        game.particles.spawn_ring(px, py, radius * 0.65, WHITE, duration=0.30, width=5, fill_alpha=65)
+        game.particles.spawn_material_burst(px, py, "glass", count=20)
+        game.particles.add_shake(10.0)
+        game.particles.spawn_text(px, py - 36, f"PERMAFROST CROWN! ({frozen_count})" if frozen_count else "PERMAFROST CROWN!", (168, 242, 255), size=24)
 
 
 class VioletBird(Bird):
@@ -7985,12 +7913,13 @@ class VioletBird(Bird):
             return
         px, py = self.get_pos()
         self.vortex_active = True
-        self.vortex_timer = 1.2
+        self.vortex_timer = 1.25
         self.vortex_center = (px, py)
         self.body.velocity = (0.0, 0.0)
-        game.particles.spawn_ring(px, py, 240.0, (186, 86, 255), duration=0.35, width=7, fill_alpha=65)
-        game.particles.spawn_feathers(px, py, self.primary_color, count=12)
-        game.particles.spawn_text(px, py - 38, "GRAVITY VORTEX!", (218, 136, 255), size=23)
+        game.tier_skills.append(CosmicSignatureFX("violet", px, py, duration=1.55, color=(196, 86, 255)))
+        game.particles.spawn_ring(px, py, 260.0, (186, 86, 255), duration=0.38, width=8, fill_alpha=68)
+        game.particles.spawn_feathers(px, py, self.primary_color, count=14)
+        game.particles.spawn_text(px, py - 38, "SINGULARITY ABYSS!", (218, 136, 255), size=24)
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)
@@ -8005,7 +7934,7 @@ class VioletBird(Bird):
         self.body.angle += dt * 16.0
         self.x, self.y = vx_c, vy_c
 
-        pull_r = 285.0
+        pull_r = 315.0
         r_sq = pull_r * pull_r
         affectable = game.get_affectable_pigs((vx_c, vy_c))
         for ent in list(game.blocks) + list(game.pigs):
@@ -8018,7 +7947,7 @@ class VioletBird(Bird):
             d_sq = dx * dx + dy * dy
             if 100.0 < d_sq <= r_sq:
                 dist = math.sqrt(d_sq)
-                strength = 1850.0 * (1.0 - dist / pull_r * 0.45)
+                strength = 1950.0 * (1.0 - dist / pull_r * 0.45)
                 fx = (dx / dist) * strength * ent.body.mass
                 fy = ((dy / dist) * strength - GRAVITY * 0.75) * ent.body.mass
                 ent.body.apply_force_at_world_point((fx, fy), ent.body.position)
@@ -8030,10 +7959,10 @@ class VioletBird(Bird):
 
         if self.vortex_timer <= 0.0:
             self.vortex_active = False
-            game.apply_radial_impulse(vx_c, vy_c, radius=235.0, force=1650.0, damage=128.0, chain_tnt=True)
-            game.particles.spawn_ring(vx_c, vy_c, 235.0, (242, 118, 255), duration=0.38, width=10, fill_alpha=85)
-            game.particles.add_shake(14.0)
-            game.particles.spawn_text(vx_c, vy_c - 34, "IMPLOSION!", (248, 152, 255), size=24)
+            game.apply_radial_impulse(vx_c, vy_c, radius=275.0, force=1850.0, damage=165.0, chain_tnt=True, tier_mult=self.get_tier_damage_mult())
+            game.particles.spawn_ring(vx_c, vy_c, 275.0, (242, 118, 255), duration=0.42, width=10, fill_alpha=85)
+            game.particles.add_shake(16.0)
+            game.particles.spawn_text(vx_c, vy_c - 34, "NEBULA IMPLOSION!", (248, 152, 255), size=25)
 
     def is_settled(self) -> bool:
         if self.alive and self.vortex_active:
@@ -8052,18 +7981,18 @@ class VioletBird(Bird):
 
 
 class GoldBird(Bird):
-    """13. Gold (Laser) - Fires a piercing solar beam slicing through blocks, TNT & pigs!"""
+    """13. Gold (Solar Chariot — OVERHAULED: Spinning Golden Sun-Wheel Chariot + 5 Orbiting Solar Disks, ZERO LASERS!)"""
 
     bird_key = "gold"
     name = "Helios"
-    classification = "Laser"
-    ability_name = "Solar Beam"
-    ability_hint = "Fires a piercing golden laser straight ahead through obstacles"
-    strength_hint = "Pierces lines & triggers TNT"
+    classification = "Solar Chariot"
+    ability_name = "Solar Chariot Corona"
+    ability_hint = "Launches a blazing Golden Sun-Wheel Chariot & 5 orbiting Solar Disks!"
+    strength_hint = "Carves through fortresses & blooms"
     base_radius = 19.0
     base_mass = 2.8
     primary_color = (248, 192, 34)
-    material_multipliers = {"glass": 1.8, "wood": 1.8, "stone": 1.6, "tnt": 1.8}
+    material_multipliers = {"glass": 1.9, "wood": 1.9, "stone": 1.8, "tnt": 1.9}
 
     def _do_ability(self, game: Game) -> None:
         if self.body is None:
@@ -8073,59 +8002,32 @@ class GoldBird(Bird):
         spd = math.hypot(vx, vy)
         dx, dy = (1.0, 0.0) if spd < 10.0 else (vx / spd, vy / spd)
 
-        beam_len = 620.0
-        end_x = px + dx * beam_len
-        end_y = py + dy * beam_len
-        game.particles.spawn_beam((px, py), (end_x, end_y), color=(255, 214, 54), width=18, duration=0.38)
-        game.particles.spawn_ring(px, py, 75.0, GOLD, duration=0.24, width=6, fill_alpha=70)
-        game.particles.add_shake(10.0)
-
-        # Piercing ray-circle intersection against all blocks and exposed pigs
-        affectable_pigs = game.get_affectable_pigs((px, py))
-        for block in list(game.blocks):
-            if not block.alive:
-                continue
-            bx, by = float(block.body.position.x), float(block.body.position.y)
-            proj = (bx - px) * dx + (by - py) * dy
-            if 0.0 <= proj <= beam_len:
-                cx_p = px + dx * proj
-                cy_p = py + dy * proj
-                hit_r = max(block.width, block.height) * 0.52 + 22.0
-                if math.hypot(bx - cx_p, by - cy_p) <= hit_r:
-                    block.body.apply_impulse_at_world_point((dx * 780.0, dy * 780.0 - 140.0), block.body.position)
-                    if block.take_damage(195.0):
-                        game._destroy_block(block)
-
-        for pig in list(game.pigs):
-            if not pig.alive:
-                continue
-            bx, by = float(pig.body.position.x), float(pig.body.position.y)
-            proj = (bx - px) * dx + (by - py) * dy
-            if 0.0 <= proj <= beam_len:
-                cx_p = px + dx * proj
-                cy_p = py + dy * proj
-                if math.hypot(bx - cx_p, by - cy_p) <= pig.radius + 26.0:
-                    if id(pig) not in affectable_pigs:
-                        game.can_affect_pig(pig, (px, py), show_shield=True)
-                        continue
-                    pig.body.apply_impulse_at_world_point((dx * 520.0, dy * 520.0 - 180.0), pig.body.position)
-                    if pig.take_damage(175.0):
-                        game._destroy_pig(pig)
-
-        # Recoil backward slightly from firing solar cannon
-        self.body.velocity = (vx - dx * 280.0, vy - dy * 220.0 - 120.0)
-        game.particles.spawn_text(px, py - 34, "SOLAR BEAM!", GOLD, size=24)
+        # Launch Helios's Blazing Golden Sun-Wheel Chariot + 5 Orbiting Solar Flame-Disks (ZERO LASERS!)
+        game.tier_skills.append(
+            CosmicSignatureFX(
+                "gold",
+                px,
+                py,
+                duration=1.18,
+                color=GOLD,
+                extra={"dir": (dx, dy), "dist": 0.0, "hit_ids": set()},
+            )
+        )
+        game.particles.spawn_ring(px, py, 95.0, GOLD, duration=0.28, width=7, fill_alpha=75)
+        game.particles.add_shake(12.0)
+        self.body.velocity = (vx - dx * 260.0, vy - dy * 200.0 - 120.0)
+        game.particles.spawn_text(px, py - 34, "SOLAR CHARIOT CORONA!", GOLD, size=25)
 
 
 class TealBird(Bird):
-    """14. Teal (Volt) - Unleashes arcing Chain Lightning across up to 6 nearby targets!"""
+    """14. Teal (Volt) - Spinning Copper-Cyan Tesla Arc-Coil chaining lightning across 8 targets!"""
 
     bird_key = "teal"
     name = "Tesla"
     classification = "Volt"
-    ability_name = "Chain Lightning"
-    ability_hint = "Arcs high-voltage lightning across up to 6 pigs, TNT & blocks"
-    strength_hint = "Shocks Helmet Pigs & Stone"
+    ability_name = "Arc-Coil Tempest"
+    ability_hint = "Spins a Tesla Coil arcing high-voltage lightning across up to 8 targets!"
+    strength_hint = "Shocks Armored Pigs & Stone"
     base_radius = 20.0
     base_mass = 3.3
     primary_color = (32, 186, 196)
@@ -8133,12 +8035,12 @@ class TealBird(Bird):
 
     def _do_ability(self, game: Game) -> None:
         px, py = self.get_pos()
-        max_range = 320.0
-        # Prioritize exposed pigs & TNT crates first, then closest structural blocks
+        tm = self.get_tier_damage_mult()
+        max_range = 355.0
         candidates: list[tuple[int, float, object]] = []
         affectable = game.get_affectable_pigs((px, py))
         for p in game.pigs:
-            if p.alive and id(p) in affectable:
+            if p.alive and (p.is_boss or p.is_miniboss or id(p) in affectable):
                 d = math.hypot(float(p.body.position.x) - px, float(p.body.position.y) - py)
                 if d <= max_range:
                     candidates.append((0, d, p))
@@ -8150,39 +8052,40 @@ class TealBird(Bird):
                     candidates.append((prio, d, b))
 
         candidates.sort(key=lambda item: (item[0], item[1]))
-        targets = [t for _, _, t in candidates[:6]]
+        targets = [t for _, _, t in candidates[:8]]
 
         prev = (px, py)
         for tgt in targets:
             if not tgt.alive:
                 continue
             tx, ty = float(tgt.body.position.x), float(tgt.body.position.y)
-            game.particles.spawn_lightning(prev, (tx, ty), color=(96, 246, 255), duration=0.38)
-            game.particles.spawn_ring(tx, ty, 44.0, (255, 242, 92), duration=0.22, width=4, fill_alpha=55)
+            game.particles.spawn_lightning(prev, (tx, ty), color=(96, 246, 255), duration=0.42)
+            game.particles.spawn_ring(tx, ty, 48.0, (255, 242, 92), duration=0.24, width=4, fill_alpha=58)
             tgt.body.apply_impulse_at_world_point((random.uniform(-340, 340), -380.0), tgt.body.position)
             if hasattr(tgt, "tier"):
-                bonus = 1.45 if tgt.tier == "helmet" else 1.0  # Steel helmet conducts lightning!
-                if tgt.take_damage(145.0 * bonus):
+                bonus = 1.45 if tgt.tier in ("helmet", "knight") else 1.0
+                if tgt.take_damage(145.0 * bonus * tm):
                     game._destroy_pig(tgt)
             else:
-                if tgt.take_damage(140.0):
+                if tgt.take_damage(145.0 * tm):
                     game._destroy_block(tgt)
             prev = (tx, ty)
 
-        game.particles.spawn_ring(px, py, 145.0, (96, 246, 255), duration=0.30, width=7, fill_alpha=55)
-        game.particles.spawn_feathers(px, py, self.primary_color, count=10)
-        game.particles.add_shake(10.0)
-        game.particles.spawn_text(px, py - 34, f"CHAIN VOLT x{len(targets)}!", (118, 248, 255), size=23)
+        game.tier_skills.append(CosmicSignatureFX("teal", px, py, duration=0.82, color=(82, 246, 255)))
+        game.particles.spawn_ring(px, py, 165.0, (96, 246, 255), duration=0.34, width=7, fill_alpha=58)
+        game.particles.spawn_feathers(px, py, self.primary_color, count=12)
+        game.particles.add_shake(12.0)
+        game.particles.spawn_text(px, py - 34, f"ARC-COIL TEMPEST x{len(targets)}!", (118, 248, 255), size=24)
 
 
 class BrownBird(Bird):
-    """15. Brown (Driller) - High-torque spinning bore drill that tunnels straight through castles!"""
+    """15. Brown (Driller) - High-torque spinning auger drill tunneling straight through castles!"""
 
     bird_key = "brown"
     name = "Digger"
     classification = "Driller"
-    ability_name = "Bore Drill"
-    ability_hint = "Tunnels straight through Stone & Wood walls with a spinning drill"
+    ability_name = "Spiral Auger Drill"
+    ability_hint = "Tunnels straight through Stone & Wood walls with a spinning auger drill!"
     strength_hint = "Bores through Stone & Wood"
     base_radius = 21.0
     base_mass = 4.6
@@ -8208,10 +8111,11 @@ class BrownBird(Bird):
         dx, dy = (1.0, 0.08) if spd < 15.0 else (vx / spd, vy / spd)
         self.drill_dir = (dx, dy)
         self.drilling = True
-        self.drill_timer = 0.92
-        self.body.velocity = (dx * 980.0, dy * 980.0)
-        game.particles.spawn_ring(px, py, 75.0, (238, 184, 54), duration=0.25, width=6, fill_alpha=55)
-        game.particles.spawn_text(px, py - 34, "BORE DRILL!", (248, 206, 98), size=23)
+        self.drill_timer = 0.96
+        self.body.velocity = (dx * 1000.0, dy * 1000.0)
+        game.tier_skills.append(CosmicSignatureFX("brown", px, py, duration=0.72, color=(238, 184, 54)))
+        game.particles.spawn_ring(px, py, 82.0, (238, 184, 54), duration=0.28, width=6, fill_alpha=58)
+        game.particles.spawn_text(px, py - 34, "SPIRAL AUGER DRILL!", (248, 206, 98), size=23)
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)
@@ -8223,33 +8127,33 @@ class BrownBird(Bird):
             return
 
         dx, dy = self.drill_dir
-        self.body.velocity = (dx * 920.0, dy * 920.0)
+        self.body.velocity = (dx * 940.0, dy * 940.0)
         self.body.angle = math.atan2(dy, dx)
         px, py = self.get_pos()
+        tm = self.get_tier_damage_mult()
         nose_x = px + dx * (self.radius + 18.0)
         nose_y = py + dy * (self.radius + 18.0)
 
-        # Continuously shred blocks & pigs right in front of the spinning steel drill nose!
         affectable = game.get_affectable_pigs((px, py))
         for block in list(game.blocks):
             if not block.alive:
                 continue
             bx, by = float(block.body.position.x), float(block.body.position.y)
             if math.hypot(bx - nose_x, by - nose_y) <= max(block.width, block.height) * 0.55 + 24.0:
-                if block.take_damage(520.0 * dt):
+                if block.take_damage(580.0 * tm * dt):
                     game._destroy_block(block)
         for pig in list(game.pigs):
             if not pig.alive or id(pig) not in affectable:
                 continue
             bx, by = float(pig.body.position.x), float(pig.body.position.y)
             if math.hypot(bx - nose_x, by - nose_y) <= pig.radius + 26.0:
-                if pig.take_damage(420.0 * dt):
+                if pig.take_damage(480.0 * tm * dt):
                     game._destroy_pig(pig)
 
         self._spark_tick += dt
         if self._spark_tick >= 0.05:
             self._spark_tick = 0.0
-            game.particles.spawn_impact_dust(nose_x, nose_y, intensity=1.3)
+            game.particles.spawn_impact_dust(nose_x, nose_y, intensity=1.4)
 
     def is_settled(self) -> bool:
         if self.alive and self.drilling:
@@ -8261,18 +8165,18 @@ class BrownBird(Bird):
 
 
 class MagentaBird(Bird):
-    """16. Magenta (Ricochet) - Super-elastic pinball mode with explosive neon bounce pops!"""
+    """16. Magenta (Ricochet) - Arcade Neon Bumper-Star Pinball Blitz!"""
 
     bird_key = "magenta"
     name = "Pinball"
     classification = "Ricochet"
-    ability_name = "Hyper Ricochet"
-    ability_hint = "Pinball bounce mode—every impact triggers a neon blast!"
+    ability_name = "Hyper Bumper Blitz"
+    ability_hint = "Arcade pinball bounce mode—every ricochet triggers a neon bumper blast!"
     strength_hint = "Interior pinball havoc"
     base_radius = 17.0
     base_mass = 2.5
     primary_color = (232, 42, 168)
-    material_multipliers = {"glass": 1.75, "wood": 1.65, "stone": 1.25, "tnt": 1.5}
+    material_multipliers = {"glass": 1.75, "wood": 1.65, "stone": 1.35, "tnt": 1.5}
 
     def __init__(self, x: float = 0.0, y: float = 0.0) -> None:
         super().__init__(x, y)
@@ -8284,27 +8188,28 @@ class MagentaBird(Bird):
             return
         px, py = self.get_pos()
         vx, vy = self.get_velocity()
-        spd = max(1160.0, math.hypot(vx, vy) * 1.45)
+        spd = max(1180.0, math.hypot(vx, vy) * 1.45)
         ang = math.atan2(vy, vx) if math.hypot(vx, vy) > 10.0 else 0.0
         self.body.velocity = (math.cos(ang) * spd, math.sin(ang) * spd)
         self.shape.elasticity = 1.04
-        self.ricochet_timer = 2.2
-        game.particles.spawn_ring(px, py, 85.0, (255, 78, 206), duration=0.26, width=6, fill_alpha=60)
-        game.particles.spawn_text(px, py - 32, "RICOCHET!", (255, 118, 224), size=23)
+        self.ricochet_timer = 2.3
+        game.tier_skills.append(CosmicSignatureFX("magenta", px, py, duration=0.72, color=(255, 78, 206)))
+        game.particles.spawn_ring(px, py, 95.0, (255, 78, 206), duration=0.28, width=6, fill_alpha=65)
+        game.particles.spawn_text(px, py - 32, "HYPER BUMPER BLITZ!", (255, 118, 224), size=23)
 
     def on_collision(self, game: Game, other: object, impulse: float) -> None:
         super().on_collision(game, other, impulse)
-        if self.ricochet_timer > 0.0 and self.body is not None and self.bounces < 7:
+        if self.ricochet_timer > 0.0 and self.body is not None and self.bounces < 8:
             self.bounces += 1
             px, py = self.get_pos()
-            game.apply_radial_impulse(px, py, radius=108.0, force=840.0, damage=78.0)
-            game.particles.spawn_ring(px, py, 95.0, (98, 242, 255), duration=0.24, width=5, fill_alpha=55)
-            game.particles.add_shake(5.0)
-            # Keep pinball energy lively!
+            game.apply_radial_impulse(px, py, radius=128.0, force=920.0, damage=92.0, tier_mult=self.get_tier_damage_mult())
+            game.tier_skills.append(CosmicSignatureFX("magenta", px, py, duration=0.42, color=(98, 246, 255)))
+            game.particles.spawn_ring(px, py, 108.0, (98, 242, 255), duration=0.26, width=5, fill_alpha=55)
+            game.particles.add_shake(5.5)
             v = self.body.velocity
-            if v.length < 720.0:
+            if v.length < 740.0:
                 ang = math.atan2(v.y, v.x) if v.length > 5.0 else -math.pi * 0.4
-                self.body.velocity = (math.cos(ang) * 780.0, math.sin(ang) * 780.0)
+                self.body.velocity = (math.cos(ang) * 800.0, math.sin(ang) * 800.0)
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)
@@ -8320,13 +8225,13 @@ class MagentaBird(Bird):
 
 
 class LimeBird(Bird):
-    """17. Lime (Acid) - Rains a 5-glob volley of sizzling corrosive acid that dissolves blocks!"""
+    """17. Lime (Acid) - Rains a 6-glob volley of bubbling corrosive acid dissolving castles!"""
 
     bird_key = "lime"
     name = "Venom"
     classification = "Acid"
-    ability_name = "Acid Rain"
-    ability_hint = "Fires 5 corrosive acid globs that dissolve blocks & pigs"
+    ability_name = "Toxic Cauldron Rain"
+    ability_hint = "Fires 6 sizzling acid cauldron globs that melt blocks & enemies!"
     strength_hint = "Melts Stone, Wood & Glass"
     base_radius = 19.0
     base_mass = 2.7
@@ -8339,9 +8244,9 @@ class LimeBird(Bird):
         px, py = self.get_pos()
         vx, vy = self.get_velocity()
         base_ang = math.atan2(max(240.0, vy + 360.0), max(120.0, vx * 0.65))
-        for deg in (-30.0, -15.0, 0.0, 15.0, 30.0):
+        for deg in (-32.0, -19.0, -6.0, 6.0, 19.0, 32.0):
             ang = base_ang + math.radians(deg)
-            spd = 680.0
+            spd = 690.0
             glob = SpecialProjectile(
                 self.space,
                 px + math.cos(ang) * 18.0,
@@ -8352,21 +8257,21 @@ class LimeBird(Bird):
             )
             game.projectiles.append(glob)
 
-        # Gentle upward hop as globs release
         self.body.velocity = (vx * 0.9, min(-220.0, vy - 240.0))
-        game.particles.spawn_ring(px, py, 95.0, (162, 252, 62), duration=0.28, width=6, fill_alpha=60)
-        game.particles.spawn_feathers(px, py, self.primary_color, count=12)
-        game.particles.spawn_text(px, py - 34, "ACID RAIN!", (172, 255, 78), size=23)
+        game.tier_skills.append(CosmicSignatureFX("lime", px, py, duration=0.72, color=(148, 252, 52)))
+        game.particles.spawn_ring(px, py, 108.0, (162, 252, 62), duration=0.30, width=6, fill_alpha=65)
+        game.particles.spawn_feathers(px, py, self.primary_color, count=14)
+        game.particles.spawn_text(px, py - 34, "TOXIC CAULDRON x6!", (172, 255, 78), size=23)
 
 
 class ObsidianBird(Bird):
-    """18. Obsidian (Meteor) - Blazing meteor dive + 3 mini-meteors ending in a volcanic blast!"""
+    """18. Obsidian (Meteor) - Blazing volcanic comet dive + 4 volcanic meteors & lava blast!"""
 
     bird_key = "obsidian"
     name = "Obsidian"
     classification = "Meteor"
-    ability_name = "Meteor Strike"
-    ability_hint = "Ignites into a blazing comet dive with 3 mini-meteors & lava blast"
+    ability_name = "Volcanic Meteor Cataclysm"
+    ability_hint = "Ignites into a molten comet dive with 4 volcanic meteors & magma blast!"
     strength_hint = "Cataclysmic Stone & Castle smasher"
     base_radius = 23.0
     base_mass = 5.4
@@ -8384,13 +8289,12 @@ class ObsidianBird(Bird):
             return
         px, py = self.get_pos()
         self.meteor_active = True
-        self.body.mass = 7.8
-        self.body.moment = pymunk.moment_for_circle(7.8, 0.0, self.radius)
+        self.body.mass = 8.4
+        self.body.moment = pymunk.moment_for_circle(8.4, 0.0, self.radius)
         dive_ang = math.radians(52.0)
-        self.body.velocity = (math.cos(dive_ang) * 1480.0, math.sin(dive_ang) * 1480.0)
+        self.body.velocity = (math.cos(dive_ang) * 1520.0, math.sin(dive_ang) * 1520.0)
 
-        # Shower 3 flaming mini-meteors flanking the main strike
-        for spread in (-16.0, 0.0, 16.0):
+        for spread in (-21.0, -7.0, 7.0, 21.0):
             ang = dive_ang + math.radians(spread)
             mx = px + math.cos(ang + math.pi * 0.5) * spread * 1.4
             my = py + math.sin(ang + math.pi * 0.5) * spread * 1.4
@@ -8398,15 +8302,16 @@ class ObsidianBird(Bird):
                 self.space,
                 mx,
                 my,
-                math.cos(ang) * 1120.0,
-                math.sin(ang) * 1120.0,
+                math.cos(ang) * 1160.0,
+                math.sin(ang) * 1160.0,
                 kind="meteor",
             )
             game.projectiles.append(m)
 
-        game.particles.spawn_ring(px, py, 105.0, (255, 118, 32), duration=0.28, width=8, fill_alpha=75)
-        game.particles.add_shake(9.0)
-        game.particles.spawn_text(px, py - 38, "METEOR STRIKE!", (255, 152, 48), size=25)
+        game.tier_skills.append(CosmicSignatureFX("obsidian", px, py, duration=0.88, color=(255, 118, 32)))
+        game.particles.spawn_ring(px, py, 125.0, (255, 118, 32), duration=0.32, width=8, fill_alpha=75)
+        game.particles.add_shake(11.0)
+        game.particles.spawn_text(px, py - 38, "VOLCANIC CATACLYSM!", (255, 152, 48), size=25)
 
     def on_collision(self, game: Game, other: object, impulse: float) -> None:
         should_blast = self.meteor_active and not self.blasted
@@ -8415,7 +8320,8 @@ class ObsidianBird(Bird):
             self.blasted = True
             self.meteor_active = False
             px, py = self.get_pos()
-            game.trigger_explosion(px, py, radius=230.0, force=2200.0, damage=250.0, shake=22.0, label="METEOR BLAST!")
+            game.trigger_explosion(px, py, radius=265.0, force=2400.0, damage=265.0, shake=24.0, label="VOLCANIC NOVA!", tier_mult=self.get_tier_damage_mult())
+            game.tier_skills.append(CosmicSignatureFX("obsidian", px, py, duration=0.82, color=(255, 118, 32)))
 
     def update(self, dt: float, game: Game) -> None:
         super().update(dt, game)

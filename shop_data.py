@@ -121,6 +121,19 @@ POTIONS: list[dict] = [
         "hotbar": "Freeze -35%",
         "desc": "Flash-freezes ALL enemies in deep frost & chills castle walls brittle (+35% shatter damage)!",
     },
+    # --- SPIRIT DIVE & DEVIL UNION AWAKENING POTION ---
+    {
+        "key": "union_elixir",
+        "name": "Spirit-Devil Elixir",
+        "kind": "BUFF",
+        "hotkey": "7",
+        "price": 450,
+        "color": (192, 56, 255),
+        "glow": (88, 255, 188),
+        "short": "Spirit Dive / Union",
+        "hotbar": "Dive/Union",
+        "desc": "REQUIRED to awaken Spirit Dive (Yuno, Noelle) or Devil Union (Asta, Yami)! Consumed on transformation (Buy with Gold).",
+    },
 ]
 
 POTION_BY_KEY: dict[str, dict] = {p["key"]: p for p in POTIONS}
@@ -413,7 +426,17 @@ def draw_potion_flask(
     pygame.draw.circle(surface, (24, 34, 54), (ix, by), br)
     liq = pygame.Surface((br * 2 + 4, br * 2 + 4), pygame.SRCALPHA)
     lc = br + 2
-    pygame.draw.circle(liq, (*col, 242), (lc, lc), br - 2)
+    if potion_key == "union_elixir":
+        # Twin Spirit-Emerald (left) & Devil-Crimson (right) swirling dual-aura elixir!
+        pygame.draw.circle(liq, (48, 232, 148, 244), (lc, lc), br - 2)
+        right_half = pygame.Surface((br * 2 + 4, br * 2 + 4), pygame.SRCALPHA)
+        pygame.draw.circle(right_half, (228, 34, 68, 244), (lc, lc), br - 2)
+        pygame.draw.rect(right_half, (0, 0, 0, 0), (0, 0, lc, br * 2 + 4))
+        liq.blit(right_half, (0, 0))
+        # Glowing violet-gold spiral divider down the center
+        pygame.draw.line(liq, (255, 224, 92, 235), (lc, max(2, lc - br + 4)), (lc, lc + br - 3), max(2, int(r * 0.11)))
+    else:
+        pygame.draw.circle(liq, (*col, 242), (lc, lc), br - 2)
     # Cut off upper 32% of liquid with gentle animated wave!
     wave_y = int(lc - br * 0.24 + math.sin(anim_time * 5.0) * 1.8)
     pygame.draw.rect(liq, (0, 0, 0, 0), (0, 0, br * 2 + 4, max(0, wave_y)))

@@ -215,13 +215,13 @@ MATERIALS: dict[str, dict] = {
     },
 }
 
-# Pig Tier Configurations (Sinister Evil War-Boar Palettes + Enhanced Durability + 100-Design Evil Bosses!)
+# Pig Tier Configurations (Sinister Evil War-Boar Palettes + Enhanced Enemy Durability + 100-Design Evil Bosses!)
 PIG_TYPES: dict[str, dict] = {
     "minion": {
         "name": "Goblin Boar",
         "radius": 17.0,
-        "mass": 1.6,
-        "hp": 80.0,
+        "mass": 2.0,
+        "hp": 150.0,
         "score": 5000,
         "body_color": (86, 134, 52),
         "body_shade": (52, 86, 28),
@@ -231,8 +231,8 @@ PIG_TYPES: dict[str, dict] = {
     "helmet": {
         "name": "Iron Raider Pig",
         "radius": 20.0,
-        "mass": 2.4,
-        "hp": 185.0,
+        "mass": 2.9,
+        "hp": 330.0,
         "score": 7000,
         "body_color": (78, 124, 48),
         "body_shade": (46, 78, 26),
@@ -245,8 +245,8 @@ PIG_TYPES: dict[str, dict] = {
     "knight": {
         "name": "Dread Executioner",
         "radius": 22.0,
-        "mass": 3.0,
-        "hp": 285.0,
+        "mass": 3.6,
+        "hp": 510.0,
         "score": 8500,
         "body_color": (70, 114, 46),
         "body_shade": (40, 70, 24),
@@ -259,8 +259,8 @@ PIG_TYPES: dict[str, dict] = {
     "king": {
         "name": "Tyrant Warlord Pig",
         "radius": 26.0,
-        "mass": 3.8,
-        "hp": 395.0,
+        "mass": 4.5,
+        "hp": 740.0,
         "score": 10000,
         "body_color": (66, 108, 44),
         "body_shade": (36, 64, 22),
@@ -270,8 +270,8 @@ PIG_TYPES: dict[str, dict] = {
     "emperor": {
         "name": "Abyssal Overlord Pig",
         "radius": 29.0,
-        "mass": 4.8,
-        "hp": 560.0,
+        "mass": 5.6,
+        "hp": 1080.0,
         "score": 15000,
         "body_color": (58, 94, 46),
         "body_shade": (30, 52, 24),
@@ -281,8 +281,8 @@ PIG_TYPES: dict[str, dict] = {
     "miniboss": {
         "name": "Evil Mini-Boss",
         "radius": 38.0,
-        "mass": 12.0,
-        "hp": 1450.0,
+        "mass": 14.0,
+        "hp": 2450.0,
         "score": 35000,
         "body_color": (62, 104, 42),
         "body_shade": (34, 60, 20),
@@ -292,8 +292,8 @@ PIG_TYPES: dict[str, dict] = {
     "boss": {
         "name": "Evil Colossal Boss",
         "radius": 68.0,
-        "mass": 46.0,
-        "hp": 3600.0,
+        "mass": 52.0,
+        "hp": 6400.0,
         "score": 100000,
         "body_color": (56, 94, 38),
         "body_shade": (28, 52, 18),
@@ -435,6 +435,7 @@ BIRD_TIER_CONFIG: dict[str, dict] = {
         "bg_bot": (26, 28, 36),
         "points": 1,
         "rank": 1,
+        "damage_mult": 0.80,
     },
     "Rare": {
         "name": "Rare",
@@ -443,6 +444,7 @@ BIRD_TIER_CONFIG: dict[str, dict] = {
         "bg_bot": (10, 22, 46),
         "points": 2,
         "rank": 2,
+        "damage_mult": 1.15,
     },
     "Epic": {
         "name": "Epic",
@@ -451,6 +453,7 @@ BIRD_TIER_CONFIG: dict[str, dict] = {
         "bg_bot": (8, 30, 20),
         "points": 3,
         "rank": 3,
+        "damage_mult": 1.60,
     },
     "Exotic": {
         "name": "Exotic",
@@ -459,6 +462,7 @@ BIRD_TIER_CONFIG: dict[str, dict] = {
         "bg_bot": (24, 10, 42),
         "points": 4,
         "rank": 4,
+        "damage_mult": 2.25,
     },
     "Legendary": {
         "name": "Legendary",
@@ -467,6 +471,7 @@ BIRD_TIER_CONFIG: dict[str, dict] = {
         "bg_bot": (34, 22, 8),
         "points": 5,
         "rank": 5,
+        "damage_mult": 3.15,
     },
 }
 
@@ -559,6 +564,11 @@ def get_bird_tier_color(bird_key: str) -> tuple[int, int, int]:
 
 def get_bird_points(bird_key: str) -> int:
     return int(BIRD_TIER_CONFIG[get_bird_tier(bird_key)]["points"])
+
+
+def get_bird_tier_damage_mult(bird_key: str) -> float:
+    """Return strict Tier-based damage multiplier (Common 0.80x -> Rare 1.15x -> Epic 1.60x -> Exotic 2.25x -> Legendary 3.15x)."""
+    return float(BIRD_TIER_CONFIG[get_bird_tier(bird_key)].get("damage_mult", 1.0))
 
 
 def get_squad_points(squad: list[str]) -> int:

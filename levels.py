@@ -96,37 +96,36 @@ def get_bird_damage_scale_for_level(level_num: int, durability_scale: float, is_
 
 
 def get_pig_hp_scale(level_num: int) -> float:
-    """Progressive durability scaling for regular castle pigs."""
+    """Enhanced progressive durability scaling for regular castle pigs."""
     w = max(1, int(level_num))
     if w <= 1:
         return 1.00
     if w <= 60:
-        return round(1.0 + 0.035 * (w - 1), 2)
-    return round(3.07 + math.log1p((w - 60) * 0.06) * 1.45, 2)
+        return round(1.0 + 0.055 * (w - 1), 2)
+    return round(4.25 + math.log1p((w - 60) * 0.075) * 2.10, 2)
 
 
 def get_boss_hp(level_num: int) -> float:
-    """Massive escalating HP for every 10th-level Colossal Boss (Lv 10, 20, 30, ..., 500, ... ∞)."""
+    """Enhanced massive escalating HP for every 10th-level Colossal Boss (Lv 10, 20, 30, ..., 500, ... ∞)."""
     stage = max(1, int(level_num) // 10)
-    return float(round(3600.0 * (1.0 + 1.15 * (stage - 1) + 0.28 * ((stage - 1) ** 1.48))))
+    return float(round(6400.0 * (1.0 + 1.25 * (stage - 1) + 0.32 * ((stage - 1) ** 1.48))))
 
 
 def get_miniboss_hp(level_num: int) -> float:
-    """Escalating HP for every 5th-round Mini-Boss (Lv 5, 15, 25, 35, ...)."""
+    """Enhanced escalating HP for every 5th-round Mini-Boss (Lv 5, 15, 25, 35, ...)."""
     stage = max(1, (int(level_num) + 5) // 10)
-    return float(round(1450.0 * (1.0 + 0.72 * (stage - 1) + 0.14 * ((stage - 1) ** 1.38))))
+    return float(round(2450.0 * (1.0 + 0.80 * (stage - 1) + 0.18 * ((stage - 1) ** 1.38))))
 
 
 def get_boss_damage_scale(level_num: int, bird_pwr: float) -> float:
     """Scale standard/raw bird damage against massive-HP Bosses so ALL 56 birds can contribute strategically
-    (combined with Pig.take_damage's 28% per-hit cap so Bosses still require multi-bird combos!)."""
-    stage = max(1, int(level_num) // 10)
+    (combined with Tier Damage Multipliers & Pig.take_damage's armor cap so Bosses feel genuinely epic!)."""
     if level_num % 10 == 0:
         bhp = get_boss_hp(level_num)
-        return round(max(bird_pwr, (bhp / 2150.0) * 0.54), 2)
+        return round(max(bird_pwr, (bhp / 3600.0) * 0.50), 2)
     if level_num % 5 == 0:
         mhp = get_miniboss_hp(level_num)
-        return round(max(bird_pwr, (mhp / 1350.0) * 0.56), 2)
+        return round(max(bird_pwr, (mhp / 2200.0) * 0.52), 2)
     return round(max(1.0, bird_pwr), 2)
 
 
