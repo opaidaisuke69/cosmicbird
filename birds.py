@@ -56,6 +56,81 @@ def _shade(color: tuple[int, int, int], delta: int) -> tuple[int, int, int]:
     )
 
 
+_COLLAB_BIRD_KEYS: frozenset[str] = frozenset(("gojo", "sukuna", "yami", "yuno", "asta", "noelle"))
+_BIRD_FLIGHT_AURA_CACHE: dict[tuple[tuple[int, int, int], int], pygame.Surface] = {}
+
+
+def _draw_cosmic_tier_aura(
+    img: pygame.Surface,
+    mid: int,
+    r: int,
+    bird_key: str,
+    anim_t: float,
+) -> None:
+    """Draw a sleek animated Cosmic Tier Aura behind all 50 non-collab Cosmic Birds (excludes the 6 Collab birds)."""
+    if bird_key in _COLLAB_BIRD_KEYS:
+        return
+    tier = get_bird_tier(bird_key)
+    tcol = get_bird_tier_color(tier)
+    pulse = 1.0 + 0.07 * math.sin(anim_t * 6.0)
+    sc = max(0.65, r / 20.0)
+
+    if tier == "Legendary":
+        # GOD-TIER Celestial Pantheon Double-Halo + Rotating Golden Sunburst Spokes + 6 Orbiting Stars!
+        rad_o = int(r * 1.66 * pulse)
+        pygame.draw.circle(img, (*tcol, 42), (mid, mid), rad_o)
+        pygame.draw.circle(img, (255, 246, 176, 68), (mid, mid), int(r * 1.34 * pulse))
+        ring_r = int(r * 1.48)
+        for ri in range(6):
+            a = anim_t * 2.2 + ri * (math.tau / 6.0)
+            pygame.draw.arc(img, (*tcol, 212), (mid - ring_r, mid - ring_r, ring_r * 2, ring_r * 2), a, a + 0.56, max(2, int(2.4 * sc)))
+        for si in range(4):
+            sa = -anim_t * 3.0 + si * (math.tau / 4.0)
+            sx = mid + int(math.cos(sa) * (r * 1.56))
+            sy = mid + int(math.sin(sa) * (r * 1.24))
+            d = max(3, int(4.2 * sc))
+            pygame.draw.polygon(img, (255, 248, 196, 238), [(sx, sy - d), (sx + d, sy), (sx, sy + d), (sx - d, sy)])
+    elif tier == "Exotic":
+        # Astral Radiant Halo + Counter-Rotating Energy Arcs + 4 Orbiting Star Diamonds!
+        pygame.draw.circle(img, (*tcol, 46), (mid, mid), int(r * 1.52 * pulse))
+        pygame.draw.circle(img, (238, 196, 255, 68), (mid, mid), int(r * 1.24 * pulse))
+        ring_r = int(r * 1.38)
+        for ri in range(4):
+            a = anim_t * 2.5 + ri * (math.tau / 4.0)
+            pygame.draw.arc(img, (*tcol, 198), (mid - ring_r, mid - ring_r, ring_r * 2, ring_r * 2), a, a + 0.72, max(1, int(2.2 * sc)))
+        for si in range(3):
+            sa = -anim_t * 3.2 + si * (math.tau / 3.0)
+            sx = mid + int(math.cos(sa) * (r * 1.44))
+            sy = mid + int(math.sin(sa) * (r * 1.16))
+            d = max(2, int(3.4 * sc))
+            pygame.draw.polygon(img, (242, 224, 255, 225), [(sx, sy - d), (sx + d, sy), (sx, sy + d), (sx - d, sy)])
+    elif tier == "Epic":
+        # Crackling Dual-Tone Cosmic Ring + 3 Orbiting Energy Sparks!
+        pygame.draw.circle(img, (*tcol, 38), (mid, mid), int(r * 1.38 * pulse))
+        ring_r = int(r * 1.28)
+        for ri in range(3):
+            a = anim_t * 2.6 + ri * (math.tau / 3.0)
+            pygame.draw.arc(img, (*tcol, 178), (mid - ring_r, mid - ring_r, ring_r * 2, ring_r * 2), a, a + 0.85, max(1, int(1.8 * sc)))
+        for si in range(2):
+            sa = -anim_t * 3.4 + si * math.pi
+            sx = mid + int(math.cos(sa) * (r * 1.34))
+            sy = mid + int(math.sin(sa) * (r * 1.08))
+            pygame.draw.circle(img, (*tcol, 220), (sx, sy), max(2, int(3.0 * sc)))
+            pygame.draw.circle(img, (255, 255, 255, 235), (sx, sy), max(1, int(1.4 * sc)))
+    elif tier == "Rare":
+        # Pulsing Sapphire Energy Ring + 2 Orbiting Motes!
+        pygame.draw.circle(img, (*tcol, 32), (mid, mid), int(r * 1.28 * pulse))
+        ring_r = int(r * 1.20)
+        a = anim_t * 2.4
+        pygame.draw.arc(img, (*tcol, 148), (mid - ring_r, mid - ring_r, ring_r * 2, ring_r * 2), a, a + 1.4, max(1, int(1.6 * sc)))
+        pygame.draw.arc(img, (*tcol, 148), (mid - ring_r, mid - ring_r, ring_r * 2, ring_r * 2), a + math.pi, a + math.pi + 1.4, max(1, int(1.6 * sc)))
+    else:
+        # Common: Sleek Kinetic Air-Stream Arc!
+        ring_r = int(r * 1.16)
+        a = anim_t * 2.2
+        pygame.draw.arc(img, (218, 228, 242, 112), (mid - ring_r, mid - ring_r, ring_r * 2, ring_r * 2), a, a + 1.15, max(1, int(1.4 * sc)))
+
+
 def _draw_animated_wing(
     img: pygame.Surface,
     cx: int,
@@ -65,24 +140,28 @@ def _draw_animated_wing(
     flap_deg: float = 0.0,
     outline: tuple[int, int, int] = (22, 22, 28),
 ) -> None:
-    """Draw a sleek animated teardrop side-wing with feather notches and shading."""
-    w = max(10, int(r * 0.72))
-    h = max(7, int(r * 0.44))
-    w_surf = pygame.Surface((w * 2 + 8, h * 2 + 8), pygame.SRCALPHA)
+    """Draw a lush 3-plume articulated side-wing with fanned primary feathers & glossy crest ridge."""
+    w = max(12, int(r * 0.84))
+    h = max(8, int(r * 0.54))
+    w_surf = pygame.Surface((w * 2 + 12, h * 2 + 12), pygame.SRCALPHA)
     mx, my = w_surf.get_width() // 2, w_surf.get_height() // 2
-    rect = pygame.Rect(mx - w // 2, my - h // 2, w, h)
-    dark = _shade(base, -46)
-    mid_c = _shade(base, 16)
-    hi_c = _shade(base, 54)
-    pygame.draw.ellipse(w_surf, dark, rect)
-    pygame.draw.ellipse(w_surf, mid_c, rect.inflate(-2, -3))
-    pygame.draw.ellipse(w_surf, hi_c, (rect.x + 3, rect.y + 2, max(4, w // 2), max(2, h // 3)))
-    # Subtle feather notch lines at trailing tip
-    pygame.draw.line(w_surf, dark, (rect.x + 3, my - 1), (rect.x + max(5, w // 3), my - 1), 1)
-    pygame.draw.line(w_surf, dark, (rect.x + 4, my + 2), (rect.x + max(6, w // 3 + 1), my + 2), 1)
-    pygame.draw.ellipse(w_surf, outline, rect, 2)
+    dark = _shade(base, -48)
+    mid_c = _shade(base, 18)
+    hi_c = _shade(base, 64)
+
+    # 3 layered fanned primary wing feathers for crisp anime/cartoon silhouette!
+    for fi, (ox, oy, fw, fh, col_f) in enumerate((
+        (-int(w * 0.14), int(h * 0.16), int(w * 0.78), int(h * 0.54), dark),
+        (-int(w * 0.06), 0, int(w * 0.94), int(h * 0.68), mid_c),
+        (int(w * 0.04), -int(h * 0.14), int(w * 0.84), int(h * 0.56), _shade(base, 36)),
+    )):
+        fr = pygame.Rect(mx - fw // 2 + ox, my - fh // 2 + oy, fw, fh)
+        pygame.draw.ellipse(w_surf, col_f, fr)
+        pygame.draw.ellipse(w_surf, outline, fr, 2)
+    # Bright specular highlight along top wing leading edge
+    pygame.draw.ellipse(w_surf, hi_c, (mx - int(w * 0.24), my - int(h * 0.34), max(5, int(w * 0.50)), max(3, int(h * 0.24))))
     rot = pygame.transform.rotate(w_surf, flap_deg) if abs(flap_deg) > 0.5 else w_surf
-    lift_y = -int(flap_deg * 0.14)
+    lift_y = -int(flap_deg * 0.16)
     img.blit(rot, rot.get_rect(center=(cx, cy + lift_y)))
 
 
@@ -928,6 +1007,9 @@ def _render_bird_base_surface(
     # Live tail wag & crest bounce helpers driven by anim_t
     tail_wag = int(round(math.sin(anim_t * 8.0) * 3.0))
     crest_bob = int(round(math.sin(anim_t * 5.6) * 2.0))
+
+    # Enhanced animated Cosmic Tier Aura behind all 50 non-collab Cosmic Birds (excludes Gojo/Sukuna/Yami/Yuno/Asta/Noelle!)
+    _draw_cosmic_tier_aura(img, mid, r, bird_key, anim_t)
 
     if bird_key == "gojo":
         # COSMIC BIRD X JUJUTSU KAISEN: REAL ANIME SATORU GOJO (THE STRONGEST)
@@ -4042,7 +4124,118 @@ class Bird:
         self.ability_pop_timer = 0.24
         game.sounds.play_ability_for_bird(self.bird_key)
         self._do_ability(game)
+        # Tier-Scaled Overpowered Cosmic Skill Surge & Animated FX for ALL 50 non-collab Cosmic Birds!
+        if self.bird_key not in _COLLAB_BIRD_KEYS:
+            self._apply_tier_cosmic_overpower(game)
         return True
+
+    def _apply_tier_cosmic_overpower(self, game: Game) -> None:
+        """Unleash tier-scaled OVERPOWERED Cosmic destruction + rich animated VFX for all 50 non-collab Cosmic Birds!
+        - Common (1PT): Tactical Kinetic Surge + Shockwave
+        - Rare (2PT): Elemental Overdrive Blast + Twin Energy Slashes + Homing Arcs
+        - Epic (3PT): Cataclysmic Mastery — 2 Towering Sky Pillars + 4 Chain Bolts + Armor-Shattering Wave
+        - Exotic (4PT): Astral Annihilation — 3 Sky Pillars + 4 Radial Cosmic Beams + Singularity Vortex + Screen Flash
+        - Legendary (5PT): GOD-TIER PANTHEON ULTIMATE — 5 Celestial Pillars + 8-Way Starburst Beams + Cataclysmic Wave!"""
+        px, py = self.get_pos()
+        tier = get_bird_tier(self.bird_key)
+        col = self.primary_color
+        tcol = get_bird_tier_color(tier)
+        game.particles.spawn_cosmic_tier_burst(px, py, col, tier)
+
+        # Pick live target anchors ahead of the bird (prioritizing intact towers, bosses & exposed pigs!)
+        target_xs: list[float] = []
+        cand_ents = [p for p in game.pigs if p.alive] + [b for b in game.blocks if b.alive]
+        if cand_ents:
+            cand_ents.sort(key=lambda e: abs(float(e.body.position.x) - (px + 180.0)))
+            for ent in cand_ents:
+                ex = float(ent.body.position.x)
+                if all(abs(ex - ox) >= 88.0 for ox in target_xs):
+                    target_xs.append(ex)
+                if len(target_xs) >= 5:
+                    break
+        while len(target_xs) < 5:
+            target_xs.append(max(420.0, min(WORLD_WIDTH - 90.0, px + 110.0 + len(target_xs) * 120.0)))
+
+        if tier == "Common":
+            # Common (1 PT): Crisp Tactical Kinetic Surge — punchy local shockwave & energy slash!
+            game.apply_radial_impulse(px, py, radius=135.0, force=1150.0, damage=105.0, chain_tnt=True)
+            game.particles.spawn_slash_arc(px, py, radius=92.0, angle=0.0, color=col, duration=0.30)
+            game.particles.add_shake(8.0)
+
+        elif tier == "Rare":
+            # Rare (2 PT): Elemental Overdrive — dual crescent slashes + wider overdrive wave + 2 elemental bolts!
+            game.apply_radial_impulse(px, py, radius=195.0, force=1550.0, damage=185.0, chain_tnt=True)
+            game.particles.spawn_slash_arc(px, py, radius=128.0, angle=-0.35, color=col, duration=0.34)
+            game.particles.spawn_slash_arc(px, py, radius=128.0, angle=0.35, color=tcol, duration=0.34)
+            affectable = game.get_affectable_pigs((px, py))
+            zapped = 0
+            for ent in list(game.blocks) + list(game.pigs):
+                if not ent.alive or zapped >= 3:
+                    continue
+                if hasattr(ent, "tier") and id(ent) not in affectable:
+                    continue
+                ex, ey = float(ent.body.position.x), float(ent.body.position.y)
+                if math.hypot(ex - px, ey - py) <= 320.0:
+                    game.particles.spawn_lightning((px, py), (ex, ey), color=col, duration=0.34)
+                    if hasattr(ent, "tier"):
+                        if ent.take_damage(145.0):
+                            game._destroy_pig(ent)
+                    else:
+                        if ent.take_damage(165.0):
+                            game._destroy_block(ent)
+                    zapped += 1
+            game.particles.add_shake(12.0)
+
+        elif tier == "Epic":
+            # Epic (3 PT): Cataclysmic Mastery — 2 Towering Sky Pillars + Swirling Vortex + 4 Chain Strikes!
+            game.apply_radial_impulse(px, py, radius=255.0, force=1950.0, damage=280.0, chain_tnt=True)
+            game.particles.spawn_vortex(px, py, radius=210.0, color=col, duration=0.52)
+            for tx in target_xs[:2]:
+                game.particles.spawn_sky_pillar(tx, color=col, width=62, duration=0.55)
+                game.apply_radial_impulse(tx, GROUND_Y - 120.0, radius=155.0, force=1450.0, damage=215.0, chain_tnt=True)
+            affectable = game.get_affectable_pigs((px, py))
+            zapped = 0
+            for ent in list(game.blocks) + list(game.pigs):
+                if not ent.alive or zapped >= 4:
+                    continue
+                if hasattr(ent, "tier") and id(ent) not in affectable:
+                    continue
+                ex, ey = float(ent.body.position.x), float(ent.body.position.y)
+                if math.hypot(ex - px, ey - py) <= 410.0:
+                    game.particles.spawn_lightning((px, py), (ex, ey), color=tcol, duration=0.38)
+                    if hasattr(ent, "tier"):
+                        if ent.take_damage(210.0):
+                            game._destroy_pig(ent)
+                    else:
+                        if ent.take_damage(240.0):
+                            game._destroy_block(ent)
+                    zapped += 1
+            game.particles.add_shake(16.0)
+
+        elif tier == "Exotic":
+            # Exotic (4 PT): Astral Annihilation — 3 Towering Astral Pillars + 4 Piercing Beams + 330px Cataclysm!
+            game.apply_radial_impulse(px, py, radius=335.0, force=2450.0, damage=430.0, chain_tnt=True)
+            for ang_d in (-28.0, 0.0, 28.0, 180.0):
+                ang = math.radians(ang_d)
+                game.particles.spawn_beam((px, py), (px + math.cos(ang) * 440.0, py + math.sin(ang) * 440.0), color=col, width=16, duration=0.42)
+            for tx in target_xs[:3]:
+                game.particles.spawn_sky_pillar(tx, color=col, width=74, duration=0.62)
+                game.apply_radial_impulse(tx, GROUND_Y - 140.0, radius=185.0, force=1850.0, damage=310.0, chain_tnt=True)
+            game.particles.spawn_slash_arc(px, py, radius=175.0, angle=0.0, color=tcol, duration=0.40)
+            game.particles.add_shake(22.0)
+
+        elif tier == "Legendary":
+            # Legendary (5 PT — Divine Cosmic Guardians): GOD-TIER PANTHEON ULTIMATE!
+            # 5 Towering Celestial Sky Pillars + 8-Way Starburst Beams + Colossal 420px Pantheon Shockwave!
+            game.apply_radial_impulse(px, py, radius=420.0, force=2950.0, damage=620.0, chain_tnt=True)
+            for ang_d in range(0, 360, 45):
+                ang = math.radians(ang_d)
+                game.particles.spawn_beam((px, py), (px + math.cos(ang) * 480.0, py + math.sin(ang) * 480.0), color=GOLD if ang_d % 90 == 0 else col, width=18, duration=0.48)
+            for tx in target_xs[:5]:
+                game.particles.spawn_sky_pillar(tx, color=col, width=82, duration=0.70)
+                game.apply_radial_impulse(tx, GROUND_Y - 160.0, radius=210.0, force=2150.0, damage=390.0, chain_tnt=True)
+            game.particles.spawn_slash_arc(px, py, radius=220.0, angle=0.0, color=GOLD, duration=0.45)
+            game.particles.add_shake(26.0)
 
     def _do_ability(self, game: Game) -> None:
         raise NotImplementedError
@@ -4201,25 +4394,37 @@ class Bird:
         if sx < -140 or sx > SCREEN_WIDTH + 140:
             return
 
-        # Bird-themed animated flight trail!
+        # Bird-themed animated flight trail (upgraded glowing tapered Cosmic Ribbon for all 50 non-collab Cosmic Birds!)
         n_tr = len(self.trail_points)
+        is_collab = self.bird_key in _COLLAB_BIRD_KEYS
         if n_tr > 0:
             t_col = self.primary_color
-            is_bright = self.bird_key in (
-                "gojo", "sukuna", "yami", "yuno", "asta", "solaris", "seraph", "zeus", "hades", "athena", "chronos",
-                "aether", "gold", "obsidian", "scarlet", "magma", "cyan", "sapphire", "frost",
-                "teal", "topaz", "neon", "mint", "violet", "plum", "lavender", "pink", "rose", "lime", "shadow",
-            )
-            for i, (tx, ty) in enumerate(self.trail_points):
-                tsx = int(tx - cam_x)
-                tsy = int(ty)
-                frac = (i + 1) / n_tr
-                rad = max(2, int(round((2.0 + frac * 3.5) * (1.0 if i % 2 == 0 else 0.65))))
-                if is_bright:
+            if not is_collab:
+                tier = get_bird_tier(self.bird_key)
+                t_ring_col = get_bird_tier_color(tier)
+                # Tapered energy ribbon connecting consecutive flight points + bright starlight core!
+                prev_pt: tuple[int, int] | None = None
+                for i, (tx, ty) in enumerate(self.trail_points):
+                    cur_pt = (int(tx - cam_x), int(ty))
+                    frac = (i + 1) / n_tr
+                    if prev_pt is not None and -80 <= cur_pt[0] <= SCREEN_WIDTH + 80:
+                        w_rib = max(2, int(round((2.5 + frac * (8.5 if tier in ("Exotic", "Legendary") else 5.5)))))
+                        pygame.draw.line(surface, t_col, prev_pt, cur_pt, w_rib)
+                        if w_rib >= 4:
+                            pygame.draw.line(surface, WHITE, prev_pt, cur_pt, max(1, w_rib // 3))
+                    if i % 3 == 0 and -40 <= cur_pt[0] <= SCREEN_WIDTH + 40:
+                        sr = max(2, int(round(1.5 + frac * 3.5)))
+                        pygame.draw.circle(surface, t_ring_col, cur_pt, sr + 1)
+                        pygame.draw.circle(surface, WHITE, cur_pt, max(1, sr - 1))
+                    prev_pt = cur_pt
+            else:
+                for i, (tx, ty) in enumerate(self.trail_points):
+                    tsx = int(tx - cam_x)
+                    tsy = int(ty)
+                    frac = (i + 1) / n_tr
+                    rad = max(2, int(round((2.0 + frac * 3.5) * (1.0 if i % 2 == 0 else 0.65))))
                     pygame.draw.circle(surface, t_col, (tsx, tsy), rad + 1)
                     pygame.draw.circle(surface, WHITE, (tsx, tsy), max(1, rad - 1))
-                else:
-                    pygame.draw.circle(surface, WHITE, (tsx, tsy), rad)
 
         if self.launched and self.body is not None:
             if not self.has_collided and self.body.velocity.length > 40.0 and not isinstance(self, ChronosBird):
@@ -4243,16 +4448,37 @@ class Bird:
         if not self.launched and abs((sy + self.radius) - GROUND_Y) < 22:
             pygame.draw.ellipse(surface, (42, 74, 30), (int(sx - self.radius * 0.78), int(GROUND_Y - 3), int(self.radius * 1.56), 7))
 
-        # Subtle glowing aura ring for launched divine/elemental/legendary birds
-        if self.launched and not self.has_collided and self.bird_key in (
-            "gojo", "sukuna", "yami", "yuno", "asta", "solaris", "seraph", "zeus", "hades", "athena", "chronos",
-            "aether", "obsidian", "gold", "neon", "violet", "scarlet", "cyan", "sapphire", "teal", "magma", "shadow", "mint", "plum", "topaz"
-        ):
+        # Live Slingshot Charge-Up Energy Arc for all 50 non-collab Cosmic Birds when pulling back!
+        if (not is_collab) and (not self.launched) and self.aim_tension > 0.25:
+            t_ch = (self.aim_tension - 0.25) / 0.75
+            ch_r = int(self.radius * (1.72 - 0.38 * t_ch))
+            ch_col = get_bird_tier_color(get_bird_tier(self.bird_key))
+            a_ch = self.anim_time * 7.0
+            pygame.draw.arc(surface, ch_col, (int(sx - ch_r), int(sy - ch_r), ch_r * 2, ch_r * 2), a_ch, a_ch + 1.8, 3)
+            pygame.draw.arc(surface, WHITE, (int(sx - ch_r), int(sy - ch_r), ch_r * 2, ch_r * 2), a_ch + math.pi, a_ch + math.pi + 1.4, 2)
+
+        # Cached glowing flight aura halo (ZERO per-frame SRCALPHA allocs — 60 FPS safe on Android!)
+        if self.launched and not self.has_collided:
             pulse = 1.0 + math.sin(self.anim_time * 14.0) * 0.12
-            ar = int(self.radius * 1.54 * pulse)
-            aura = pygame.Surface((ar * 2 + 4, ar * 2 + 4), pygame.SRCALPHA)
-            pygame.draw.circle(aura, (*self.primary_color, 64), (ar + 2, ar + 2), ar)
+            ar = max(16, int(round(self.radius * (1.60 if not is_collab else 1.54) * pulse)) & ~1)
+            ak = (self.primary_color, ar)
+            aura = _BIRD_FLIGHT_AURA_CACHE.get(ak)
+            if aura is None:
+                if len(_BIRD_FLIGHT_AURA_CACHE) >= 180:
+                    _BIRD_FLIGHT_AURA_CACHE.clear()
+                raw_a = pygame.Surface((ar * 2 + 4, ar * 2 + 4), pygame.SRCALPHA)
+                pygame.draw.circle(raw_a, (*self.primary_color, 58), (ar + 2, ar + 2), ar)
+                pygame.draw.circle(raw_a, (*self.primary_color, 96), (ar + 2, ar + 2), int(ar * 0.72), 2)
+                aura = fast_convert_alpha(raw_a)
+                _BIRD_FLIGHT_AURA_CACHE[ak] = aura
             surface.blit(aura, (int(sx - ar - 2), int(sy - ar - 2)))
+
+        # Crisp Skill-Activation Burst Ring on all 50 non-collab Cosmic Birds!
+        if (not is_collab) and self.ability_pop_timer > 0.0:
+            p_t = 1.0 - (self.ability_pop_timer / 0.24)
+            pop_r = int(self.radius * (1.3 + p_t * 2.4))
+            pygame.draw.circle(surface, get_bird_tier_color(get_bird_tier(self.bird_key)), (int(sx), int(sy)), pop_r, max(1, int(5 * (1.0 - p_t))))
+            pygame.draw.circle(surface, WHITE, (int(sx), int(sy)), max(4, int(pop_r * 0.78)), max(1, int(2 * (1.0 - p_t))))
 
         draw_bird_artwork(surface, self.bird_key, sx, sy, self.radius, angle_rad=angle, state=st)
 

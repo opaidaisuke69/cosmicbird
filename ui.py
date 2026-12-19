@@ -733,6 +733,8 @@ class UIManager:
         potions: dict[str, int] | None = None,
         active_potions: set[str] | None = None,
         is_fullscreen: bool = False,
+        combo_count: int = 0,
+        combo_mult: float = 1.0,
     ) -> list[Button]:
         ab_key = (
             (
@@ -746,10 +748,18 @@ class UIManager:
             else None
         )
         boss_sig = tuple(
-            (int(p.hp), int(p.hp_trail), int(p.boss_design_id), bool(p.is_boss))
+            (
+                int(p.hp),
+                int(p.hp_trail),
+                int(p.boss_design_id),
+                bool(p.is_boss),
+                bool(getattr(p, "enraged", False)),
+                bool(getattr(p, "shielded_by_pylon", False)),
+            )
             for p in (pigs or ())
             if p.alive and (p.is_boss or p.is_miniboss)
         )
+        pylon_shield_active = any(p.alive and getattr(p, "shielded_by_pylon", False) for p in (pigs or ()))
         cam_l = (not bird_airborne) and (cam_x > 160)
         cam_r = (not bird_airborne) and (cam_x < cam_max_x - 160)
         hov_sig = tuple(i for i, b in enumerate(self._hud_cached_btns) if b.rect.collidepoint(mouse_pos))
@@ -775,6 +785,8 @@ class UIManager:
             cam_l,
             cam_r,
             hov_sig,
+            combo_count,
+            pylon_shield_active,
             t_tick,
         )
         if self._hud_cache_surf is None:
@@ -804,6 +816,8 @@ class UIManager:
                 potions=potions,
                 active_potions=active_potions,
                 is_fullscreen=is_fullscreen,
+                combo_count=combo_count,
+                combo_mult=combo_mult,
             )
         # Blit ONLY the occupied HUD strips (top band, optional pan arrows, bottom potion/control strip)!
         surface.blit(self._hud_cache_surf, (0, 0), area=pygame.Rect(0, 0, SCREEN_WIDTH, 194))
@@ -837,6 +851,8 @@ class UIManager:
         potions: dict[str, int] | None = None,
         active_potions: set[str] | None = None,
         is_fullscreen: bool = False,
+        combo_count: int = 0,
+        combo_mult: float = 1.0,
     ) -> list[Button]:
         active_btns: list[Button] = []
 
@@ -849,27 +865,47 @@ class UIManager:
 
         if mode == "endless":
             if level.is_boss_level:
-                hdr_s = f"W{level.number} BOSS RAID • {level.boss_name[:15].upper()}"
+                hdr_s = f"W{level.number} BOSS #{level.boss_design_id + 1} • {level.boss_name[:14].upper()}"
                 hdr_col = (255, 118, 96)
-                sub_s = f"BOSS {int(level.boss_hp):,} HP + Escorts • Chest!"
+                sub_s = f"Total {endless_total_score + score:,} • Boss {int(level.boss_hp):,} HP"
                 sub_col = (255, 212, 118)
             elif level.is_miniboss_level:
                 hdr_s = f"W{level.number} MINI-BOSS • W#{level.wall_design_id} {level.wall_design_name[:12]}"
                 hdr_col = (255, 192, 86)
-                sub_s = f"Armor {level.durability_scale:.2f}x > Pwr {pwr_val:.2f}x • Chest!"
+                sub_s = f"Total {endless_total_score + score:,} • Armor {level.durability_scale:.2f}x"
                 sub_col = (218, 232, 252)
             else:
                 hdr_s = f"W{level.number} ({level.stories}F) • W#{level.wall_design_id} {level.wall_design_name[:14]}"
                 hdr_col = (222, 162, 255)
-                sub_s = f"Armor {level.durability_scale:.2f}x > Pwr {pwr_val:.2f}x"
+                sub_s = f"Total {endless_total_score + score:,} • Armor {level.durability_scale:.2f}x"
                 sub_col = (218, 232, 252)
             hdr_txt = render_outlined_text(hdr_s, get_font(12, bold=True), hdr_col, outline_width=1)
             surface.blit(hdr_txt, (left_rect.x + 12, left_rect.y + 9))
-            tot = endless_total_score + score
-            score_txt = render_outlined_text(f"TOTAL  {tot:,}", get_font(21, bold=True), (255, 246, 214), outline_width=2)
-            surface.blit(score_txt, (left_rect.x + 12, left_rect.y + 30))
-            wave_sub = get_font(12, bold=True).render(sub_s, True, sub_col)
-            surface.blit(wave_sub, (left_rect.x + 12, left_rect.y + 68))
+            score_txt = render_outlined_text(f"WAVE  {score:,}", get_font(20, bold=True), (255, 246, 214), outline_width=2)
+            surface.blit(score_txt, (left_rect.x + 12, left_rect.y + 29))
+
+            # Animated Star Progress Gauge for Endless Waves too!
+            bar_r = pygame.Rect(left_rect.x + 12, left_rect.y + 57, 206, 12)
+            max_thr = max(1, level.star_thresholds[2])
+            draw_animated_energy_bar(
+                surface,
+                bar_r,
+                score / max_thr,
+                fill_top=(238, 178, 255),
+                fill_bot=(148, 62, 224),
+                border_col=(218, 152, 255),
+                anim_time=anim_time,
+                segments=0,
+                radius=6,
+            )
+            for si, thr in enumerate(level.star_thresholds):
+                mx = bar_r.x + int(bar_r.w * min(1.0, thr / max_thr))
+                earned_s = score >= thr
+                sc_s = (1.0 + 0.14 * math.sin(anim_time * 5.0 + si)) if earned_s else 1.0
+                draw_star(surface, mx, bar_r.centery, 7.2, filled=earned_s, scale=sc_s)
+
+            wave_sub = get_font(11, bold=True).render(sub_s, True, sub_col)
+            surface.blit(wave_sub, (left_rect.x + 12, left_rect.y + 77))
         else:
             if level.is_boss_level:
                 hdr_s = f"LVL {level.number}/{CAMPAIGN_LEVEL_COUNT} • COLOSSAL BOSS RAID"
@@ -1123,6 +1159,66 @@ class UIManager:
         qshop.draw(surface, mouse_pos, anim_time=anim_time)
         active_btns.append(qshop)
 
+        # 2b. Battlefield Challenge Modifier Badge (cleanly beneath top-left crest, clear of Boss Warbar!)
+        mod_name = str(getattr(level, "modifier_name", "") or "")
+        if mod_name:
+            mod_col = getattr(level, "modifier_color", (255, 204, 86))
+            mod_desc = str(getattr(level, "modifier_desc", "") or "")
+            pylon_live = any(p.alive and getattr(p, "shielded_by_pylon", False) for p in (pigs or ()))
+            if getattr(level, "modifier_key", "") == "shield_pylons" and not pylon_live:
+                mod_line = "PYLON SHATTERED! Shield Broken!"
+                mod_col = (128, 255, 178)
+            else:
+                mod_line = f"{mod_name}  •  {mod_desc}" if mod_desc else mod_name
+            mod_r = pygame.Rect(14, 114, 304, 26)
+            _draw_golden_card(
+                surface,
+                mod_r,
+                (30, 22, 46),
+                (16, 12, 28),
+                border_col=mod_col,
+                hovered=False,
+                anim_time=anim_time * 1.2,
+                radius=8,
+                alpha=232,
+            )
+            pygame.draw.circle(surface, mod_col, (mod_r.x + 12, mod_r.centery), 4)
+            m_s = render_outlined_text(mod_line, get_font(11, bold=True), mod_col, outline_width=1)
+            if m_s.get_width() > mod_r.w - 24:
+                m_s = render_outlined_text(mod_line, get_font(10, bold=True), mod_col, outline_width=1)
+            if m_s.get_width() > mod_r.w - 24:
+                m_s = render_outlined_text(mod_line, get_font(9, bold=True), mod_col, outline_width=1)
+            if m_s.get_width() > mod_r.w - 24:
+                m_s = render_outlined_text(mod_name, get_font(11, bold=True), mod_col, outline_width=1)
+            surface.blit(m_s, (mod_r.x + 22, mod_r.centery - m_s.get_height() // 2))
+
+        # 2c. Live Destruction COMBO Streak Pill (cleanly beneath top-right wallet, clear of Boss Warbar!)
+        if combo_count >= 2:
+            if combo_count >= 6:
+                c_top, c_bot, c_bd, c_tag = (232, 34, 96), (118, 12, 58), (255, 232, 92), "COSMIC GOD!"
+            elif combo_count >= 4:
+                c_top, c_bot, c_bd, c_tag = (242, 92, 28), (138, 28, 14), (255, 218, 86), "CATACLYSM!"
+            elif combo_count >= 3:
+                c_top, c_bot, c_bd, c_tag = (218, 134, 24), (124, 58, 10), (255, 236, 132), "RAMPAGE!"
+            else:
+                c_top, c_bot, c_bd, c_tag = (68, 146, 238), (28, 72, 148), (156, 236, 255), "COMBO!"
+            cmb_r = pygame.Rect(SCREEN_WIDTH - 244, 102, 230, 30)
+            _draw_golden_card(
+                surface,
+                cmb_r,
+                c_top,
+                c_bot,
+                border_col=c_bd,
+                hovered=False,
+                anim_time=anim_time * 2.2,
+                shine=True,
+                radius=10,
+                alpha=242,
+            )
+            pct_b = int(round((combo_mult - 1.0) * 100.0))
+            cmb_txt = render_outlined_text(f"{combo_count}x {c_tag} (+{pct_b}%)", get_font(12, bold=True), WHITE, outline_width=1)
+            surface.blit(cmb_txt, cmb_txt.get_rect(center=cmb_r.center))
+
         if not bird_airborne:
             if cam_x > 160:
                 self.pan_left_btn.draw(surface, mouse_pos, anim_time=anim_time)
@@ -1145,38 +1241,40 @@ class UIManager:
                         break
             if featured_boss is not None:
                 is_colossal = bool(getattr(featured_boss, "is_boss", False))
+                is_enraged = bool(getattr(featured_boss, "enraged", False))
+                is_shielded = bool(getattr(featured_boss, "shielded_by_pylon", False))
                 b_did = int(getattr(featured_boss, "boss_design_id", 0))
                 bcfg = get_boss_design(b_did)
                 b_w = 582 if is_colossal else 476
                 b_h = 56 if is_colossal else 46
                 b_rect = pygame.Rect(SCREEN_WIDTH // 2 - b_w // 2, 118, b_w, b_h)
-                bd_c = bcfg["aura_color"] if is_colossal else (255, 192, 62)
+                bd_c = (255, 52, 68) if is_enraged else (bcfg["aura_color"] if is_colossal else (255, 192, 62))
 
                 # Sculpted golden battle-wing endcaps flanking the Boss Health Bar!
                 for sd in (-1, 1):
                     wx = b_rect.left if sd < 0 else b_rect.right
                     w_pts = [(wx, b_rect.y + 8), (wx + sd * 24, b_rect.centery - 6), (wx + sd * 14, b_rect.centery + 8), (wx, b_rect.bottom - 8)]
-                    pygame.draw.polygon(surface, GOLD if is_colossal else (224, 158, 42), w_pts)
+                    pygame.draw.polygon(surface, (255, 76, 68) if is_enraged else (GOLD if is_colossal else (224, 158, 42)), w_pts)
                     pygame.draw.polygon(surface, (68, 36, 8), w_pts, 1)
 
                 _draw_golden_card(
                     surface,
                     b_rect,
-                    (46, 14, 24) if is_colossal else (36, 22, 52),
-                    (22, 8, 16) if is_colossal else (18, 12, 32),
+                    (66, 12, 22) if is_enraged else ((46, 14, 24) if is_colossal else (36, 22, 52)),
+                    (32, 6, 14) if is_enraged else ((22, 8, 16) if is_colossal else (18, 12, 32)),
                     border_col=bd_c,
                     hovered=False,
-                    anim_time=anim_time,
+                    anim_time=anim_time * (1.8 if is_enraged else 1.0),
                     radius=13,
-                    alpha=238,
+                    alpha=240,
                 )
 
                 # Boss live portrait medallion with rotating war halo!
                 med_x = b_rect.x + 30
                 med_y = b_rect.centery
-                draw_rotating_halo(surface, med_x, med_y, 23 if is_colossal else 19, color=bd_c, anim_time=anim_time, spokes=8, speed=1.35)
+                draw_rotating_halo(surface, med_x, med_y, 23 if is_colossal else 19, color=bd_c, anim_time=anim_time, spokes=8, speed=2.2 if is_enraged else 1.35)
                 pygame.draw.circle(surface, (16, 8, 16), (med_x, med_y), 21 if is_colossal else 17)
-                pygame.draw.circle(surface, GOLD, (med_x, med_y), 21 if is_colossal else 17, 2)
+                pygame.draw.circle(surface, (255, 68, 76) if is_enraged else GOLD, (med_x, med_y), 21 if is_colossal else 17, 2)
                 draw_boss_pig_artwork(
                     surface,
                     med_x,
@@ -1184,7 +1282,8 @@ class UIManager:
                     14.5 if is_colossal else 12.0,
                     boss_design_id=b_did,
                     is_miniboss=(not is_colossal),
-                    anim_phase=anim_time * 1.4,
+                    anim_phase=anim_time * (2.2 if is_enraged else 1.4),
+                    enraged=is_enraged,
                 )
 
                 b_name = getattr(featured_boss, "display_name", bcfg["name"])
@@ -1194,8 +1293,10 @@ class UIManager:
                 ratio = max(0.0, min(1.0, cur_hp / max_hp))
                 tr_ratio = max(ratio, min(1.0, trail_hp / max_hp))
 
-                lbl_str = f"BOSS LV.{level.number}  •  {b_name.upper()}" if is_colossal else f"MINI-BOSS  •  {b_name.upper()}"
-                lbl_s = render_outlined_text(lbl_str, get_font(13 if is_colossal else 12, bold=True), GOLD if is_colossal else (255, 218, 122), outline_width=1)
+                tag_sfx = " [ENRAGED!]" if is_enraged else (" [SHIELDED]" if is_shielded else "")
+                lbl_str = f"BOSS #{b_did + 1}/100 • {b_name.upper()}{tag_sfx}" if is_colossal else f"MINI-BOSS #{b_did + 1} • {b_name.upper()}{tag_sfx}"
+                lbl_col = (255, 96, 108) if is_enraged else (GOLD if is_colossal else (255, 218, 122))
+                lbl_s = render_outlined_text(lbl_str, get_font(12 if is_colossal else 11, bold=True), lbl_col, outline_width=1)
                 surface.blit(lbl_s, (b_rect.x + 60, b_rect.y + 6))
 
                 hp_txt = render_outlined_text(
@@ -1207,10 +1308,10 @@ class UIManager:
                 surface.blit(hp_txt, (b_rect.right - 12 - hp_txt.get_width(), b_rect.y + 6))
 
                 hp_r = pygame.Rect(b_rect.x + 60, b_rect.y + (29 if is_colossal else 25), b_rect.w - 72, 18 if is_colossal else 14)
-                if ratio < 0.25:
+                if is_enraged or ratio < 0.25:
                     pr = 0.5 + 0.5 * math.sin(anim_time * 12.0)
-                    ft_c = (255, int(74 + 54 * pr), int(64 + 34 * pr))
-                    fb_c = (192, 18, 28)
+                    ft_c = (255, int(68 + 64 * pr), int(52 + 42 * pr))
+                    fb_c = (182, 14, 24)
                 elif is_colossal:
                     ft_c, fb_c = (255, 76, 86), (176, 18, 34)
                 else:
@@ -1221,8 +1322,8 @@ class UIManager:
                     ratio,
                     fill_top=ft_c,
                     fill_bot=fb_c,
-                    border_col=GOLD if is_colossal else bd_c,
-                    anim_time=anim_time * 1.25,
+                    border_col=(255, 86, 86) if is_enraged else (GOLD if is_colossal else bd_c),
+                    anim_time=anim_time * (1.8 if is_enraged else 1.25),
                     trail_ratio=tr_ratio,
                     segments=4,
                     radius=6,
@@ -2752,15 +2853,17 @@ class UIManager:
         rows = [
             ("Destruction Score", f"{destruction_score:,}", WHITE),
             (f"Unused Birds Bonus ({unused_birds} x 10,000)", f"+{bonus_score:,}", (152, 248, 146)),
+            (
+                "Star Targets",
+                f"1* {level.star_thresholds[0]:,}  |  2* {level.star_thresholds[1]:,}  |  3* {level.star_thresholds[2]:,}",
+                (255, 224, 128),
+            ),
         ]
-        if mode == "endless":
-            bonus_lbl = f"Wave {level.number + 1} Castle Awaits! (12 PTS Budget)"
-            rows.append(("Endless Streak", bonus_lbl, (176, 228, 255)))
         for i, (lbl, val, col) in enumerate(rows):
             ry = box.y + 12 + i * 28
-            surface.blit(get_font(16, bold=False).render(lbl, True, (224, 230, 246)), (box.x + 16, ry))
-            v_surf = get_font(16, bold=True).render(val, True, col)
-            surface.blit(v_surf, (box.right - 16 - v_surf.get_width(), ry))
+            surface.blit(get_font(15 if i == 2 else 16, bold=(i == 2)).render(lbl, True, (224, 230, 246)), (box.x + 16, ry))
+            v_surf = get_font(13 if i == 2 else 16, bold=True).render(val, True, col)
+            surface.blit(v_surf, (box.right - 16 - v_surf.get_width(), ry + (2 if i == 2 else 0)))
 
         pygame.draw.line(surface, (162, 124, 42), (box.x + 16, box.y + 98), (box.right - 16, box.y + 98), 2)
         tot_lbl = "ENDLESS TOTAL" if mode == "endless" else "TOTAL SCORE"

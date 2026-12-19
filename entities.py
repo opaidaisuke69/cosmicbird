@@ -7,7 +7,7 @@ import random
 import pygame
 import pymunk
 
-from boss_art import draw_boss_pig_artwork, get_boss_design
+from boss_art import BOSS_DESIGNS, draw_boss_pig_artwork, get_boss_design
 from constants import (
     COLLISION_BLOCK,
     COLLISION_EGG,
@@ -350,6 +350,7 @@ class Block:
         self.level_damage_boost = 1.0
         self.armor_shattered = False
         self.cryo_brittle = False
+        self.is_shield_pylon = False
 
         area = self.width * self.height
         mass = max(0.35, area * self.cfg["density"])
@@ -505,6 +506,12 @@ class Block:
         rect = img.get_rect(center=(int(round(sx)), int(round(sy))))
         surface.blit(img, rect)
 
+        if self.is_shield_pylon:
+            icx, icy = int(round(sx)), int(round(sy))
+            pygame.draw.rect(surface, (108, 248, 242), rect.inflate(4, 4), 2, border_radius=4)
+            pygame.draw.polygon(surface, (186, 98, 255), [(icx, icy - 10), (icx + 8, icy), (icx, icy + 10), (icx - 8, icy)])
+            pygame.draw.polygon(surface, WHITE, [(icx, icy - 6), (icx + 4, icy), (icx, icy + 6), (icx - 4, icy)])
+
         if self.bubble_timer > 0.0:
             b_rad = math.hypot(self.width, self.height) * 0.56
             _draw_soap_bubble(surface, sx, sy, b_rad, self.bubble_phase)
@@ -589,7 +596,7 @@ def _render_pig_base_surface(
     frost_tint: float,
     knocked_out: bool,
 ) -> pygame.Surface:
-    """Render unrotated pig sprite surface for caching."""
+    """Render sinister, battle-scarred EVIL war-boar pigs (Goblin Boar, Iron Raider, Dread Executioner, Tyrant Warlord & Abyssal Overlord!)."""
     cfg = PIG_TYPES.get(tier, PIG_TYPES["minion"])
     canvas_sz = int(r * 4.4) + 18
     mid = canvas_sz // 2
@@ -599,280 +606,255 @@ def _render_pig_base_surface(
     shade_col = cfg["body_shade"]
     snout_col = cfg["snout_color"]
     outline = cfg["outline"]
-    deep_shade = (max(0, shade_col[0] - 24), max(0, shade_col[1] - 32), max(0, shade_col[2] - 16))
-    bright_hi = (min(255, body_col[0] + 62), min(255, body_col[1] + 40), min(255, body_col[2] + 62))
+    deep_shade = (max(0, shade_col[0] - 22), max(0, shade_col[1] - 28), max(0, shade_col[2] - 14))
+    rim_hi = (min(255, body_col[0] + 44), min(255, body_col[1] + 38), min(255, body_col[2] + 34))
 
-    # 1. Cupped animated pig ears with inner fold & subtle panic wiggle
-    ear_r = max(5, int(r * 0.30))
+    # 0. Subtle sinister crimson-violet dark aura behind Tyrant King & Abyssal Emperor!
+    if tier == "emperor" and not knocked_out:
+        pygame.draw.circle(pig_surf, (152, 22, 62, 68), (mid, mid), int(r * 1.38))
+        pygame.draw.circle(pig_surf, (238, 36, 72, 118), (mid, mid), int(r * 1.18), 2)
+    elif tier == "king" and not knocked_out:
+        pygame.draw.circle(pig_surf, (196, 36, 36, 52), (mid, mid), int(r * 1.24))
+
+    # 1. Pointed, battle-notched evil goblin-boar ears (NO cute round ears!)
     ear_wig = int(math.sin(anim_phase * 14.0) * 2) if panic else 0
     for side in (-1, 1):
-        ex = mid + int(side * r * 0.72)
-        ey = mid - int(r * 0.68) + (ear_wig * side)
-        pygame.draw.circle(pig_surf, shade_col, (ex, ey + 1), ear_r)
-        pygame.draw.circle(pig_surf, body_col, (ex, ey), ear_r - 1)
-        pygame.draw.circle(pig_surf, bright_hi, (ex - 1, ey - 2), max(2, ear_r // 3))
-        pygame.draw.circle(pig_surf, outline, (ex, ey), ear_r, 2)
-        pygame.draw.circle(pig_surf, (54, 122, 34), (ex - side, ey + 1), max(2, int(ear_r * 0.52)))
+        e_pts = [
+            (mid + int(side * r * 0.56), mid - int(r * 0.48)),
+            (mid + int(side * r * 1.04), mid - int(r * 0.90) + ear_wig * side),
+            (mid + int(side * r * 0.92), mid - int(r * 0.54) + ear_wig * side),
+            (mid + int(side * r * 0.84), mid - int(r * 0.34)),
+        ]
+        pygame.draw.polygon(pig_surf, shade_col, e_pts)
+        pygame.draw.polygon(pig_surf, body_col, [e_pts[0], (mid + int(side * r * 0.94), mid - int(r * 0.80) + ear_wig * side), (mid + int(side * r * 0.80), mid - int(r * 0.44))])
+        pygame.draw.polygon(pig_surf, outline, e_pts, 2)
+        if tier in ("knight", "king", "emperor"):
+            # Dark iron war-earring piercing
+            pygame.draw.circle(pig_surf, (168, 178, 196), (mid + int(side * r * 0.92), mid - int(r * 0.62)), max(2, r // 9), 1)
 
-    # 2. Multi-shaded 3D spherical pig head with warm sunlit rim & bottom reflected glow
+    # 2. Brutal shadowed 3D war-boar head (NO rosy cheeks, NO cute freckles!)
     pygame.draw.circle(pig_surf, deep_shade, (mid, mid), r)
-    pygame.draw.circle(pig_surf, shade_col, (mid - 1, mid - 1), int(r * 0.96))
-    pygame.draw.circle(pig_surf, body_col, (mid - int(r * 0.08), mid - int(r * 0.10)), int(r * 0.90))
-    # Subtle reflected bounce light along lower-right contour
-    pygame.draw.arc(
-        pig_surf,
-        (146, 224, 96),
-        (mid - r + 3, mid - r + 3, (r - 3) * 2, (r - 3) * 2),
-        math.pi * 1.48,
-        math.pi * 1.88,
-        2,
-    )
-    # Soft glossy top-left dome highlight
-    pygame.draw.ellipse(
-        pig_surf,
-        bright_hi,
-        (mid - int(r * 0.60), mid - int(r * 0.80), int(r * 0.80), int(r * 0.36)),
-    )
-    pygame.draw.ellipse(
-        pig_surf,
-        (224, 255, 188),
-        (mid - int(r * 0.44), mid - int(r * 0.72), int(r * 0.38), int(r * 0.16)),
-    )
-    # Warm rosy cheek blushes + cute freckles
-    for side in (-1, 1):
-        cx_ch = mid + int(side * r * 0.52)
-        pygame.draw.ellipse(pig_surf, (158, 222, 114), (cx_ch - 6, mid + int(r * 0.15), 12, 7))
-        if tier == "minion":
-            pygame.draw.circle(pig_surf, (74, 146, 42), (cx_ch, mid + int(r * 0.22)), 1)
+    pygame.draw.circle(pig_surf, shade_col, (mid - 1, mid - 1), int(r * 0.95))
+    pygame.draw.circle(pig_surf, body_col, (mid - int(r * 0.06), mid - int(r * 0.08)), int(r * 0.88))
+    # Harsh cold top-rim edge light instead of glossy pastel bubble
+    pygame.draw.arc(pig_surf, rim_hi, (mid - r + 3, mid - r + 3, (r - 3) * 2, (r - 3) * 2), 0.5, 2.3, 2)
     pygame.draw.circle(pig_surf, outline, (mid, mid), r, 2)
 
-    # 3. Bruises & adhesive band-aid when damaged
+    # 3. Battle scars, war-paint stripes & dark wounds (NO cute band-aids!)
+    if tier in ("helmet", "knight", "king", "emperor"):
+        # Jagged battle scar across cheek/eye
+        sc_col = (146, 22, 34) if tier in ("king", "emperor") else (42, 62, 26)
+        pygame.draw.line(pig_surf, sc_col, (mid - int(r * 0.56), mid - int(r * 0.36)), (mid - int(r * 0.28), mid + int(r * 0.32)), max(2, r // 11))
     if damage_stage >= 1:
-        pygame.draw.circle(pig_surf, (132, 86, 168, 185), (mid + int(r * 0.44), mid - int(r * 0.08)), max(5, int(r * 0.28)))
-        # Cute diagonal band-aid on forehead/cheek
-        bx, by = mid - int(r * 0.42), mid - int(r * 0.42)
-        pygame.draw.polygon(
-            pig_surf,
-            (242, 212, 172),
-            [(bx - 6, by - 2), (bx + 5, by - 6), (bx + 8, by), (bx - 3, by + 4)],
-        )
-        pygame.draw.polygon(
-            pig_surf,
-            (178, 134, 92),
-            [(bx - 6, by - 2), (bx + 5, by - 6), (bx + 8, by), (bx - 3, by + 4)],
-            1,
-        )
+        # Jagged crimson-black battle gash across forehead/cheek
+        pygame.draw.line(pig_surf, (158, 18, 32), (mid + int(r * 0.24), mid - int(r * 0.46)), (mid + int(r * 0.62), mid - int(r * 0.14)), max(2, r // 10))
+        pygame.draw.circle(pig_surf, (92, 24, 54, 185), (mid + int(r * 0.44), mid - int(r * 0.06)), max(4, int(r * 0.24)))
     if damage_stage >= 2:
-        pygame.draw.circle(pig_surf, (108, 66, 148, 200), (mid - int(r * 0.44), mid + int(r * 0.14)), max(4, int(r * 0.25)))
+        pygame.draw.circle(pig_surf, (78, 16, 48, 205), (mid - int(r * 0.44), mid + int(r * 0.16)), max(4, int(r * 0.24)))
+        pygame.draw.line(pig_surf, (176, 20, 36), (mid - int(r * 0.52), mid + int(r * 0.04)), (mid - int(r * 0.28), mid + int(r * 0.34)), 2)
 
-    # 4. Expressive eyes with bird-tracking pupils & glossy catchlights
-    eye_r = max(4, int(r * 0.26))
-    eye_y = mid - int(r * 0.08)
+    # 4. Sunken evil eyes with glowing amber/crimson sclera & vertical demon slit pupils!
+    eye_r = max(4, int(r * 0.25))
+    eye_y = mid - int(r * 0.09)
     lx, ly = look_offset
+    if tier == "emperor":
+        sclera_col = (255, 36, 62)
+    elif tier == "king":
+        sclera_col = (255, 112, 32)
+    elif tier == "knight":
+        sclera_col = (255, 58, 42)
+    else:
+        sclera_col = (255, 214, 58)
+
     for side in (-1, 1):
-        ex = mid + int(side * r * 0.45)
+        ex = mid + int(side * r * 0.44)
         if knocked_out:
-            # Bold cartoon knock-out X eyes on BOTH sides!
-            pygame.draw.circle(pig_surf, WHITE, (ex, eye_y), eye_r + 1)
+            pygame.draw.circle(pig_surf, (224, 220, 210), (ex, eye_y), eye_r + 1)
             pygame.draw.circle(pig_surf, outline, (ex, eye_y), eye_r + 1, 1)
             d_x = max(3, eye_r - 1)
-            pygame.draw.line(pig_surf, (24, 24, 30), (ex - d_x, eye_y - d_x), (ex + d_x, eye_y + d_x), 3)
-            pygame.draw.line(pig_surf, (24, 24, 30), (ex - d_x, eye_y + d_x), (ex + d_x, eye_y - d_x), 3)
+            pygame.draw.line(pig_surf, (18, 12, 18), (ex - d_x, eye_y - d_x), (ex + d_x, eye_y + d_x), 3)
+            pygame.draw.line(pig_surf, (18, 12, 18), (ex - d_x, eye_y + d_x), (ex + d_x, eye_y - d_x), 3)
         elif damage_stage >= 2 and side == 1:
-            # Swollen X eye
-            pygame.draw.circle(pig_surf, (112, 74, 148), (ex, eye_y), eye_r + 1)
-            pygame.draw.line(pig_surf, outline, (ex - eye_r + 1, eye_y - 3), (ex + eye_r - 1, eye_y + 3), 2)
-            pygame.draw.line(pig_surf, outline, (ex - eye_r + 1, eye_y + 3), (ex + eye_r - 1, eye_y - 3), 2)
+            pygame.draw.circle(pig_surf, (68, 24, 48), (ex, eye_y), eye_r + 1)
+            pygame.draw.line(pig_surf, (18, 10, 18), (ex - eye_r + 1, eye_y - 3), (ex + eye_r - 1, eye_y + 3), 2)
+            pygame.draw.line(pig_surf, (18, 10, 18), (ex - eye_r + 1, eye_y + 3), (ex + eye_r - 1, eye_y - 3), 2)
         elif is_blinking and not panic:
-            pygame.draw.arc(pig_surf, outline, (ex - eye_r, eye_y - 2, eye_r * 2, 7), 0.15, math.pi - 0.15, 2)
+            pygame.draw.line(pig_surf, (14, 18, 12), (ex - eye_r, eye_y), (ex + eye_r, eye_y), 2)
         else:
-            # Subtle eye socket shadow + bright white sclera + colored iris ring
-            pygame.draw.circle(pig_surf, shade_col, (ex, eye_y + 1), eye_r + 1)
-            pygame.draw.circle(pig_surf, WHITE, (ex, eye_y), eye_r)
-            pygame.draw.circle(pig_surf, outline, (ex, eye_y), eye_r, 1)
-            pup_r = max(2, int(eye_r * (0.36 if panic else 0.52)))
-            px = int(ex + lx * (eye_r * 0.36))
-            py = int(eye_y + ly * (eye_r * 0.36))
-            iris_col = (196, 138, 28) if tier in ("king", "emperor") else (66, 98, 42)
-            pygame.draw.circle(pig_surf, iris_col, (px, py), pup_r + 1)
-            pygame.draw.circle(pig_surf, (18, 22, 28), (px, py), pup_r)
-            pygame.draw.circle(pig_surf, WHITE, (px - 1, py - 1), max(1, pup_r // 2))
-            pygame.draw.circle(pig_surf, WHITE, (px + 1, py + 1), 1)
+            # Deep sunken dark eye socket + sinister glowing eye + sharp vertical slit pupil!
+            pygame.draw.circle(pig_surf, (14, 10, 16), (ex, eye_y), eye_r + 2)
+            pygame.draw.circle(pig_surf, sclera_col, (ex, eye_y), eye_r)
+            px = int(ex + lx * (eye_r * 0.32))
+            py = int(eye_y + ly * (eye_r * 0.32))
+            slit_w = max(2, int(eye_r * 0.32))
+            slit_h = max(4, int(eye_r * 1.45))
+            pygame.draw.ellipse(pig_surf, (14, 4, 10), (px - slit_w // 2, py - slit_h // 2, slit_w, slit_h))
+            pygame.draw.circle(pig_surf, WHITE, (px - 1, py - max(1, eye_r // 3)), 1)
 
-    # Expressive brows
-    brow_y = eye_y - eye_r - 2
-    if tier in ("king", "emperor"):
-        pygame.draw.line(pig_surf, (44, 78, 24), (mid - int(r * 0.68), brow_y - 2), (mid - int(r * 0.24), brow_y + 2), 3)
-        pygame.draw.line(pig_surf, (44, 78, 24), (mid + int(r * 0.68), brow_y - 2), (mid + int(r * 0.24), brow_y + 2), 3)
-    elif panic or damage_stage >= 1:
-        pygame.draw.line(pig_surf, outline, (mid - int(r * 0.64), brow_y + 2), (mid - int(r * 0.28), brow_y - 2), 2)
-        pygame.draw.line(pig_surf, outline, (mid + int(r * 0.64), brow_y + 2), (mid + int(r * 0.28), brow_y - 2), 2)
+        # Deep angry V-furrowed evil brow ridge on ALL tiers!
+        brow_poly = [
+            (mid + int(side * r * 0.72), eye_y - eye_r - 3),
+            (mid + int(side * r * 0.14), eye_y - 1),
+            (mid + int(side * r * 0.18), eye_y - 6),
+            (mid + int(side * r * 0.70), eye_y - eye_r - 8),
+        ]
+        pygame.draw.polygon(pig_surf, (16, 22, 12), brow_poly)
 
-    # Anxious sweat drop when panicked or hurt
-    if panic or damage_stage >= 1:
-        sx_d = mid - int(r * 0.72)
-        sy_d = mid - int(r * 0.28)
-        pygame.draw.polygon(pig_surf, (132, 218, 255), [(sx_d, sy_d - 6), (sx_d - 3, sy_d + 1), (sx_d + 3, sy_d + 1)])
-        pygame.draw.circle(pig_surf, (132, 218, 255), (sx_d, sy_d + 1), 3)
-
-    # 5. Sculpted 3D pig snout with under-shadow & highlight
-    snout_w = int(r * 0.74)
-    snout_h = int(r * 0.54)
-    snout_rect = pygame.Rect(mid - snout_w // 2, mid - snout_h // 2 + int(r * 0.08), snout_w, snout_h)
+    # 5. Brutal dark war-boar snout with flared nostrils
+    snout_w = int(r * 0.72)
+    snout_h = int(r * 0.48)
+    snout_rect = pygame.Rect(mid - snout_w // 2, mid - snout_h // 2 + int(r * 0.10), snout_w, snout_h)
     pygame.draw.ellipse(pig_surf, deep_shade, snout_rect.move(0, 3))
     pygame.draw.ellipse(pig_surf, snout_col, snout_rect)
-    pygame.draw.ellipse(pig_surf, (206, 248, 154), (snout_rect.x + 4, snout_rect.y + 2, max(6, snout_w // 2), max(4, snout_h // 3)))
     pygame.draw.ellipse(pig_surf, outline, snout_rect, 2)
-    # Tilted asymmetrical dark nostrils
     ny = snout_rect.centery
-    pygame.draw.ellipse(pig_surf, (28, 66, 16), (mid - int(snout_w * 0.30), ny - 3, max(3, int(snout_w * 0.22)), max(4, int(snout_h * 0.48))))
-    pygame.draw.ellipse(pig_surf, (28, 66, 16), (mid + int(snout_w * 0.08), ny - 2, max(3, int(snout_w * 0.19)), max(4, int(snout_h * 0.40))))
+    pygame.draw.ellipse(pig_surf, (14, 20, 10), (mid - int(snout_w * 0.32), ny - 3, max(3, int(snout_w * 0.22)), max(4, int(snout_h * 0.50))))
+    pygame.draw.ellipse(pig_surf, (14, 20, 10), (mid + int(snout_w * 0.10), ny - 3, max(3, int(snout_w * 0.22)), max(4, int(snout_h * 0.48))))
 
-    # 6. Dynamic mouth + royal mustache for King & Emperor Pigs!
-    mouth_y = mid + int(r * 0.50)
-    if tier in ("king", "emperor"):
-        m_col = (224, 182, 54) if tier == "emperor" else (78, 54, 34)
-        m_dark = (142, 98, 18) if tier == "emperor" else (42, 28, 16)
-        my = snout_rect.bottom - 1
-        for side in (-1, 1):
-            m_pts = [
-                (mid, my),
-                (mid + side * int(r * 0.38), my - 2),
-                (mid + side * int(r * 0.54), my - 6),
-                (mid + side * int(r * 0.44), my + 4),
-                (mid + side * int(r * 0.16), my + 5),
-            ]
-            pygame.draw.polygon(pig_surf, m_col, m_pts)
-            pygame.draw.polygon(pig_surf, m_dark, m_pts, 1)
+    # 6. Snarling fanged mouth + protruding curved boar tusks on EVERY tier! (NO fancy curly mustache!)
+    mouth_y = mid + int(r * 0.52)
     if knocked_out:
-        # Comical wide open mouth with pink tongue sticking out!
-        pygame.draw.ellipse(pig_surf, (112, 24, 34), (mid - 7, mouth_y - 4, 14, 10))
-        pygame.draw.ellipse(pig_surf, (255, 118, 142), (mid - 3, mouth_y + 1, 8, 9))
-        pygame.draw.ellipse(pig_surf, (164, 48, 72), (mid - 3, mouth_y + 1, 8, 9), 1)
+        pygame.draw.ellipse(pig_surf, (58, 12, 20), (mid - 7, mouth_y - 4, 14, 10))
+        pygame.draw.ellipse(pig_surf, (164, 48, 66), (mid - 3, mouth_y + 1, 7, 7))
         pygame.draw.ellipse(pig_surf, outline, (mid - 7, mouth_y - 4, 14, 10), 1)
-    elif panic or damage_stage >= 2:
-        pygame.draw.ellipse(pig_surf, (112, 24, 34), (mid - 5, mouth_y - 3, 10, 8))
-        pygame.draw.ellipse(pig_surf, (232, 108, 118), (mid - 3, mouth_y + 1, 6, 3))
-        pygame.draw.ellipse(pig_surf, outline, (mid - 5, mouth_y - 3, 10, 8), 1)
-    elif damage_stage == 1:
-        pygame.draw.arc(pig_surf, outline, (mid - 7, mouth_y - 2, 14, 8), 0.2, math.pi - 0.2, 2)
     else:
-        pygame.draw.arc(pig_surf, outline, (mid - 8, mouth_y - 6, 16, 10), math.pi + 0.22, math.tau - 0.22, 2)
-        if tier == "minion":
-            pygame.draw.rect(pig_surf, WHITE, (mid - 2, mouth_y + 1, 4, 3))
+        mw = int(r * (0.48 if panic or damage_stage >= 1 else 0.42))
+        mh = max(5, int(r * (0.24 if panic or damage_stage >= 1 else 0.16)))
+        m_poly = [
+            (mid - mw, mouth_y + 2),
+            (mid - int(mw * 0.5), mouth_y - mh // 2),
+            (mid + int(mw * 0.5), mouth_y - mh // 2),
+            (mid + mw, mouth_y + 2),
+            (mid + int(mw * 0.6), mouth_y + mh),
+            (mid - int(mw * 0.6), mouth_y + mh),
+        ]
+        pygame.draw.polygon(pig_surf, (34, 8, 14), m_poly)
+        pygame.draw.polygon(pig_surf, outline, m_poly, 1)
+        # Razor jagged fangs
+        for fi in (-1, 0, 1):
+            fx = mid + int(fi * mw * 0.42)
+            pygame.draw.polygon(pig_surf, (238, 232, 212), [(fx - 2, mouth_y - mh // 2), (fx + 2, mouth_y - mh // 2), (fx, mouth_y + 2)])
+        # Twin upward-curving evil boar tusks!
+        t_h = int(r * (0.36 if tier in ("king", "emperor") else 0.26))
+        for side in (-1, 1):
+            tusk = [
+                (mid + int(side * r * 0.24), mouth_y + 3),
+                (mid + int(side * r * 0.48), mouth_y - t_h),
+                (mid + int(side * r * 0.38), mouth_y + 4),
+            ]
+            pygame.draw.polygon(pig_surf, (242, 236, 214), tusk)
+            pygame.draw.polygon(pig_surf, outline, tusk, 1)
 
-    # 7. Enhanced Tier Headgear
+    # 7. BRUTAL EVIL TIER WAR-GEAR (Spiked Iron, Horned Dread-Helm, Jagged Obsidian War-Crowns — NO fancy velvet!)
     if tier == "helmet":
+        # Spiked dark iron raider war-helm with nasal guard & battle gouges!
         h_col = cfg["helmet_color"]
         h_light = cfg["helmet_light"]
         h_dark = cfg["helmet_dark"]
-        dome_rect = pygame.Rect(mid - r - 3, mid - r - 6, (r + 3) * 2, int(r * 1.48))
+        dome_rect = pygame.Rect(mid - r - 3, mid - r - 6, (r + 3) * 2, int(r * 1.46))
         h_surf = pygame.Surface((canvas_sz, canvas_sz), pygame.SRCALPHA)
         pygame.draw.ellipse(h_surf, h_dark, dome_rect)
         pygame.draw.ellipse(h_surf, h_col, dome_rect.inflate(-3, -3))
-        # Metallic curved sheen band
-        pygame.draw.ellipse(h_surf, h_light, (mid - int(r * 0.72), mid - r - 2, int(r * 0.92), int(r * 0.40)))
-        pygame.draw.ellipse(h_surf, (232, 240, 250), (mid - int(r * 0.54), mid - r, int(r * 0.44), int(r * 0.18)))
+        pygame.draw.ellipse(h_surf, h_light, (mid - int(r * 0.68), mid - r - 2, int(r * 0.72), int(r * 0.30)))
         brow_cut = mid - int(r * 0.24)
         h_surf.fill((0, 0, 0, 0), (0, brow_cut, canvas_sz, canvas_sz - brow_cut))
-        # Heavy riveted steel visor rim
-        pygame.draw.ellipse(h_surf, h_dark, (mid - r - 5, brow_cut - 6, (r + 5) * 2, 11))
-        pygame.draw.ellipse(h_surf, h_col, (mid - r - 3, brow_cut - 5, (r + 3) * 2, 7))
-        # Side helmet rivets
-        for rx_o in (-int(r * 0.65), 0, int(r * 0.65)):
-            pygame.draw.circle(h_surf, h_light, (mid + rx_o, brow_cut - 3), 2)
-        pygame.draw.arc(h_surf, (38, 44, 54), dome_rect, 0.0, math.pi, 2)
-        if damage_stage >= 1:
-            pygame.draw.line(h_surf, (44, 50, 60), (mid + 4, mid - r + 2), (mid + 13, mid - r + 10), 2)
-            pygame.draw.line(h_surf, h_light, (mid + 5, mid - r + 4), (mid + 13, mid - r + 12), 1)
+        pygame.draw.rect(h_surf, h_dark, (mid - r - 5, brow_cut - 6, (r + 5) * 2, 9), border_radius=2)
+        # Nasal iron guard bar + crimson war-stripe
+        pygame.draw.rect(h_surf, h_col, (mid - 3, brow_cut - 5, 6, int(r * 0.36)))
+        pygame.draw.rect(h_surf, h_dark, (mid - 3, brow_cut - 5, 6, int(r * 0.36)), 1)
+        pygame.draw.line(h_surf, (186, 24, 38), (mid, mid - r - 3), (mid, brow_cut - 6), 3)
+        for rx_o in (-int(r * 0.65), int(r * 0.65)):
+            pygame.draw.circle(h_surf, (186, 196, 212), (mid + rx_o, brow_cut - 2), 2)
         pig_surf.blit(h_surf, (0, 0))
-        # Leather chin strap + brass buckle
-        pygame.draw.arc(pig_surf, (88, 62, 38), (mid - r + 1, mid - int(r * 0.28), (r - 1) * 2, int(r * 1.24)), math.pi + 0.34, math.tau - 0.34, 3)
-        pygame.draw.rect(pig_surf, GOLD, (mid - 4, mid + r - 3, 8, 5), border_radius=1)
+        # Sharp iron top spike!
+        sp = [(mid, mid - r - int(r * 0.56)), (mid - 5, mid - r - 2), (mid + 5, mid - r - 2)]
+        pygame.draw.polygon(pig_surf, (192, 202, 218), sp)
+        pygame.draw.polygon(pig_surf, (18, 22, 30), sp, 2)
 
     elif tier == "knight":
-        # Medieval shining steel knight helm with tall crimson plume & visored cheek plates
+        # Blackened Executioner Dread-Helm with TWIN CURVED HORNS & spiked jaw cheek-plates!
         h_col = cfg["helmet_color"]
         h_light = cfg["helmet_light"]
         h_dark = cfg["helmet_dark"]
-        # Dramatic red knight plume sweeping back from top crest!
-        plume = [
-            (mid - 3, mid - r - 3),
-            (mid - 16, mid - r - 18),
-            (mid + 6, mid - r - 20),
-            (mid + 16, mid - r - 9),
-            (mid + 5, mid - r - 3),
-        ]
-        pygame.draw.polygon(pig_surf, (218, 38, 48), plume)
-        pygame.draw.polygon(pig_surf, (255, 98, 92), [(mid - 2, mid - r - 5), (mid - 10, mid - r - 15), (mid + 6, mid - r - 15)])
-        pygame.draw.polygon(pig_surf, (112, 16, 22), plume, 2)
-        # Heavy steel helm dome + side cheek guards
-        dome_rect = pygame.Rect(mid - r - 3, mid - r - 6, (r + 3) * 2, int(r * 1.45))
+        # Twin wicked iron horns sweeping upward from helm temples!
+        for side in (-1, 1):
+            horn = [
+                (mid + side * int(r * 0.52), mid - r + 2),
+                (mid + side * int(r * 1.12), mid - r - int(r * 0.16)),
+                (mid + side * int(r * 1.18), mid - r - int(r * 0.72)),
+                (mid + side * int(r * 0.84), mid - r - int(r * 0.24)),
+                (mid + side * int(r * 0.38), mid - r - 4),
+            ]
+            pygame.draw.polygon(pig_surf, (216, 206, 188), horn)
+            pygame.draw.polygon(pig_surf, (22, 14, 18), horn, 2)
+        dome_rect = pygame.Rect(mid - r - 3, mid - r - 6, (r + 3) * 2, int(r * 1.46))
         h_surf = pygame.Surface((canvas_sz, canvas_sz), pygame.SRCALPHA)
         pygame.draw.ellipse(h_surf, h_dark, dome_rect)
         pygame.draw.ellipse(h_surf, h_col, dome_rect.inflate(-3, -3))
-        pygame.draw.ellipse(h_surf, h_light, (mid - int(r * 0.68), mid - r - 2, int(r * 0.88), int(r * 0.36)))
+        pygame.draw.ellipse(h_surf, h_light, (mid - int(r * 0.60), mid - r - 2, int(r * 0.72), int(r * 0.28)))
         brow_cut = mid - int(r * 0.22)
         h_surf.fill((0, 0, 0, 0), (0, brow_cut, canvas_sz, canvas_sz - brow_cut))
-        pygame.draw.rect(h_surf, h_dark, (mid - r - 4, brow_cut - 5, (r + 4) * 2, 8), border_radius=3)
-        pygame.draw.rect(h_surf, GOLD, (mid - 3, mid - r - 5, 6, brow_cut - (mid - r - 5) + 3), border_radius=2)
-        # Side steel cheek guards
-        pygame.draw.polygon(h_surf, h_col, [(mid - r - 2, brow_cut), (mid - r + 5, brow_cut), (mid - r + 7, mid + int(r * 0.55)), (mid - r, mid + int(r * 0.45))])
-        pygame.draw.polygon(h_surf, h_col, [(mid + r + 2, brow_cut), (mid + r - 5, brow_cut), (mid + r - 7, mid + int(r * 0.55)), (mid + r, mid + int(r * 0.45))])
-        pygame.draw.arc(h_surf, (38, 44, 54), dome_rect, 0.0, math.pi, 2)
+        pygame.draw.rect(h_surf, (18, 20, 28), (mid - r - 5, brow_cut - 6, (r + 5) * 2, 9), border_radius=2)
+        pygame.draw.rect(h_surf, (206, 26, 44), (mid - 2, mid - r - 5, 4, brow_cut - (mid - r - 5) + 4))
+        # Jagged armored cheek-blades
+        for side in (-1, 1):
+            chk = [(mid + side * (r + 2), brow_cut), (mid + side * (r - 5), brow_cut), (mid + side * (r - 7), mid + int(r * 0.62)), (mid + side * (r + 3), mid + int(r * 0.44))]
+            pygame.draw.polygon(h_surf, h_dark, chk)
+            pygame.draw.polygon(h_surf, h_light, chk, 1)
         pig_surf.blit(h_surf, (0, 0))
 
     elif tier in ("king", "emperor"):
+        # BRUTAL BLACKENED-IRON & BLOOD-RUBY SPIKED WAR-CROWN + HORNED GORGET (NO cute velvet/pearls!)
         is_emp = tier == "emperor"
         tilt = 0.14 if damage_stage >= 1 else 0.0
-        crown_base_y = mid - r + 3
-        cw = int(r * (1.38 if is_emp else 1.26))
-        ch = int(r * (0.96 if is_emp else 0.78))
-        # Imperial purple collar trim for Emperor Pig!
+        crown_base_y = mid - r + 4
+        cw = int(r * (1.48 if is_emp else 1.34))
+        ch = int(r * (1.06 if is_emp else 0.86))
+
         if is_emp:
-            pygame.draw.arc(pig_surf, (134, 34, 178), (mid - r - 2, mid + int(r * 0.15), (r + 2) * 2, int(r * 0.98)), math.pi + 0.15, math.tau - 0.15, 6)
-            pygame.draw.arc(pig_surf, GOLD, (mid - r - 2, mid + int(r * 0.15), (r + 2) * 2, int(r * 0.98)), math.pi + 0.2, math.tau - 0.2, 2)
-        # Crimson/purple velvet inner crown cap
-        velvet_col = (138, 24, 152) if is_emp else (176, 28, 44)
-        pygame.draw.ellipse(pig_surf, velvet_col, (mid - cw // 2 + 3, crown_base_y - int(ch * 0.84), cw - 6, int(ch * 0.90)))
+            # Twin dark demonic horns jutting behind the Obsidian War-Crown + spiked obsidian collar!
+            for side in (-1, 1):
+                eh = [
+                    (mid + side * int(r * 0.46), crown_base_y),
+                    (mid + side * int(r * 1.18), crown_base_y - int(r * 0.24)),
+                    (mid + side * int(r * 1.24), crown_base_y - int(r * 0.96)),
+                    (mid + side * int(r * 0.84), crown_base_y - int(r * 0.36)),
+                    (mid + side * int(r * 0.32), crown_base_y - 4),
+                ]
+                pygame.draw.polygon(pig_surf, (26, 12, 24), eh)
+                pygame.draw.polygon(pig_surf, (238, 34, 62), eh, 2)
+            # Spiked obsidian-crimson battle gorget below chin
+            pygame.draw.arc(pig_surf, (28, 16, 36), (mid - r - 2, mid + int(r * 0.16), (r + 2) * 2, int(r * 0.96)), math.pi + 0.18, math.tau - 0.18, 6)
+            pygame.draw.arc(pig_surf, (226, 34, 58), (mid - r - 2, mid + int(r * 0.16), (r + 2) * 2, int(r * 0.96)), math.pi + 0.22, math.tau - 0.22, 2)
+
         pts = [
             (mid - cw // 2, crown_base_y),
-            (mid - int(cw * 0.58), crown_base_y - ch),
-            (mid - int(cw * 0.26), crown_base_y - int(ch * 0.46)),
-            (mid, crown_base_y - int(ch * 1.26)),
-            (mid + int(cw * 0.26), crown_base_y - int(ch * 0.46)),
-            (mid + int(cw * 0.58), crown_base_y - ch),
+            (mid - int(cw * 0.62), crown_base_y - ch),
+            (mid - int(cw * 0.34), crown_base_y - int(ch * 0.36)),
+            (mid - int(cw * 0.22), crown_base_y - int(ch * 0.92)),
+            (mid - int(cw * 0.08), crown_base_y - int(ch * 0.44)),
+            (mid, crown_base_y - int(ch * 1.28)),
+            (mid + int(cw * 0.08), crown_base_y - int(ch * 0.44)),
+            (mid + int(cw * 0.22), crown_base_y - int(ch * 0.92)),
+            (mid + int(cw * 0.34), crown_base_y - int(ch * 0.36)),
+            (mid + int(cw * 0.62), crown_base_y - ch),
             (mid + cw // 2, crown_base_y),
         ]
         if tilt != 0.0:
             ca, sa = math.cos(tilt), math.sin(tilt)
             pts = [(mid + (px - mid) * ca - (py - crown_base_y) * sa, crown_base_y + (px - mid) * sa + (py - crown_base_y) * ca) for px, py in pts]
-        pygame.draw.polygon(pig_surf, GOLD, pts)
-        pygame.draw.polygon(pig_surf, (255, 244, 158), [pts[0], pts[1], pts[2], pts[3], (mid, crown_base_y)])
-        pygame.draw.polygon(pig_surf, (154, 96, 12), pts, 2)
-        for i in range(-3, 4):
-            pygame.draw.circle(pig_surf, (250, 248, 242), (mid + i * max(4, cw // 8), crown_base_y), max(3, r // 7))
-            pygame.draw.circle(pig_surf, (186, 178, 168), (mid + i * max(4, cw // 8), crown_base_y), max(3, r // 7), 1)
-        for jx, jy, jcol, jr in (
-            (mid, crown_base_y - int(ch * 0.44), (112, 244, 255) if is_emp else (236, 36, 56), 6 if is_emp else 5),
-            (mid - int(cw * 0.30), crown_base_y - int(ch * 0.32), (236, 36, 56) if is_emp else (52, 168, 255), 4),
-            (mid + int(cw * 0.30), crown_base_y - int(ch * 0.32), (62, 224, 114), 4),
-        ):
-            pygame.draw.circle(pig_surf, (112, 68, 12), (jx, jy), jr + 1)
-            pygame.draw.circle(pig_surf, jcol, (jx, jy), jr)
-            pygame.draw.circle(pig_surf, WHITE, (jx - 1, jy - 1), max(1, jr // 3))
-        for tip in (pts[1], pts[3], pts[5]):
-            pygame.draw.circle(pig_surf, (255, 248, 206), (int(tip[0]), int(tip[1])), 4 if is_emp else 3)
-            pygame.draw.circle(pig_surf, (164, 108, 18), (int(tip[0]), int(tip[1])), 4 if is_emp else 3, 1)
-
-    # Orbiting dizzy stars when critically hurt
-    if damage_stage >= 2:
-        for i in range(2):
-            ang = anim_phase * 4.5 + i * math.pi
-            sx_s = mid + int(math.cos(ang) * (r * 0.65))
-            sy_s = mid - r - 8 + int(math.sin(ang) * 4)
-            pygame.draw.circle(pig_surf, GOLD, (sx_s, sy_s), 3)
-            pygame.draw.circle(pig_surf, WHITE, (sx_s, sy_s), 1)
+        crown_fill = (32, 24, 42) if is_emp else (54, 48, 56)
+        crown_rim = (242, 42, 68) if is_emp else (216, 158, 42)
+        pygame.draw.polygon(pig_surf, crown_fill, pts)
+        pygame.draw.polygon(pig_surf, crown_rim, pts, 2)
+        # Blood-crimson glowing core gem set in blackened iron
+        gem_r = 5 if is_emp else 4
+        pygame.draw.polygon(
+            pig_surf,
+            (255, 32, 56),
+            [(mid, crown_base_y - int(ch * 0.46) - gem_r), (mid + gem_r, crown_base_y - int(ch * 0.46)), (mid, crown_base_y - int(ch * 0.46) + gem_r), (mid - gem_r, crown_base_y - int(ch * 0.46))],
+        )
+        pygame.draw.circle(pig_surf, (255, 224, 186), (mid, crown_base_y - int(ch * 0.46)), 1)
 
     if frost_tint > 0.0:
         pig_surf.fill((0, 48, 86, 0), special_flags=pygame.BLEND_RGBA_ADD)
@@ -1101,9 +1083,12 @@ class Pig:
         self.cfg = PIG_TYPES[tier]
         self.is_boss = tier == "boss"
         self.is_miniboss = tier == "miniboss"
-        self.boss_design_id = int(boss_design_id) % 10
+        self.boss_design_id = int(boss_design_id) % len(BOSS_DESIGNS)
         self.boss_level = max(1, int(boss_level))
         self.boss_damage_scale = max(1.0, float(boss_damage_scale))
+        self.enraged = False
+        self._just_enraged = False
+        self.shielded_by_pylon = False
         if self.is_boss or self.is_miniboss:
             bcfg = get_boss_design(self.boss_design_id)
             self.display_name = bcfg["name"] if self.is_boss else bcfg["miniboss_name"]
@@ -1195,6 +1180,10 @@ class Pig:
         if not self.alive or amount <= 0.0:
             return False
         dmg = float(amount) * (1.45 if self.venom_cursed else 1.0)
+        if self.shielded_by_pylon:
+            dmg *= 0.65
+        if self.enraged and (self.is_boss or self.is_miniboss):
+            dmg *= 0.84
         if self.is_boss:
             # Strategic Boss Armor (NO zero-damage hard wall!):
             # - Scales flat raw bird/debris hits so ALL 56 birds contribute meaningfully.
@@ -1228,6 +1217,9 @@ class Pig:
             self._boss_idle_reset = 0.0
         self.hp -= dmg
         self.hit_flash = 0.16 if (self.is_boss or self.is_miniboss) else 0.14
+        if (self.is_boss or self.is_miniboss) and (not self.enraged) and 0.0 < self.hp <= self.max_hp * 0.50:
+            self.enraged = True
+            self._just_enraged = True
         if self.hp <= 0.0:
             self.hp = 0.0
             return True
@@ -1351,8 +1343,9 @@ class Pig:
                 anim_phase=self.anim_phase,
                 hit_flash=self.hit_flash,
                 frost_tint=self.frost_timer,
+                enraged=self.enraged,
             )
-            bw = 138 if self.is_boss else 86
+            bw = 148 if self.is_boss else 92
             bh = 11 if self.is_boss else 8
             bx = int(sx - bw // 2)
             by = int(sy - r * 1.72 - bh)
@@ -1361,12 +1354,22 @@ class Pig:
             pygame.draw.rect(surface, (14, 16, 28), (bx - 2, by - 2, bw + 4, bh + 4), border_radius=5)
             if tr_ratio > 0.0:
                 pygame.draw.rect(surface, (255, 236, 172), (bx, by, max(2, int(bw * tr_ratio)), bh), border_radius=3)
-            bar_col = (242, 46, 62) if self.is_boss else (255, 152, 36)
+            bar_col = (255, 22, 54) if self.enraged else ((242, 46, 62) if self.is_boss else (255, 152, 36))
             if hp_ratio > 0.0:
                 pygame.draw.rect(surface, bar_col, (bx, by, max(2, int(bw * hp_ratio)), bh), border_radius=3)
-            pygame.draw.rect(surface, GOLD, (bx - 2, by - 2, bw + 4, bh + 4), 1, border_radius=5)
-            tag_str = f"BOSS {int(math.ceil(self.hp)):,}" if self.is_boss else f"MINI-BOSS {int(math.ceil(self.hp)):,}"
-            tag_s = render_outlined_text(tag_str, get_font(12 if self.is_boss else 10, bold=True), GOLD if self.is_boss else (255, 206, 98), outline_width=1)
+            pygame.draw.rect(surface, (255, 58, 78) if self.enraged else GOLD, (bx - 2, by - 2, bw + 4, bh + 4), 2 if self.enraged else 1, border_radius=5)
+            en_tag = " [ENRAGED]" if self.enraged else ""
+            tag_str = (
+                f"BOSS #{self.boss_design_id + 1}{en_tag} {int(math.ceil(self.hp)):,}"
+                if self.is_boss
+                else f"MINI-BOSS{en_tag} {int(math.ceil(self.hp)):,}"
+            )
+            tag_s = render_outlined_text(
+                tag_str,
+                get_font(12 if self.is_boss else 10, bold=True),
+                (255, 92, 108) if self.enraged else (GOLD if self.is_boss else (255, 206, 98)),
+                outline_width=1,
+            )
             surface.blit(tag_s, tag_s.get_rect(center=(int(sx), by - 10)))
         else:
             draw_pig_artwork(
@@ -1384,6 +1387,11 @@ class Pig:
                 hit_flash=self.hit_flash,
                 frost_tint=self.frost_timer,
             )
+
+        if self.shielded_by_pylon:
+            sr = int(self.radius * 1.24 + math.sin(self.anim_phase * 6.0) * 2.0)
+            pygame.draw.circle(surface, (112, 224, 255), (int(sx), int(sy)), sr, 2)
+            pygame.draw.circle(surface, (186, 104, 255), (int(sx), int(sy)), max(4, sr - 3), 1)
 
         if self.bubble_timer > 0.0:
             _draw_soap_bubble(surface, sx, sy, self.radius * 1.55, self.bubble_phase)

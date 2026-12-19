@@ -15,8 +15,10 @@ from boss_art import BOSS_DESIGNS, get_boss_design
 from constants import (
     GOLD,
     GROUND_Y,
+    MATERIALS,
     PIG_TYPES,
     SQUAD_MAX_POINTS,
+    UNUSED_BIRD_BONUS,
     WORLD_WIDTH,
     build_random_squad_for_budget,
     get_bird_points,
@@ -184,6 +186,75 @@ class ChestSpec:
     emerald_reward: int = 6
 
 
+BATTLEFIELD_MODIFIERS: list[dict] = [
+    {
+        "key": "volatile_kegs",
+        "name": "VOLATILE POWDER KEGS",
+        "desc": "TNT Blasts +28% Radius & Chain Fury!",
+        "color": (255, 138, 48),
+        "wind_accel": 0.0,
+        "gravity_mult": 1.0,
+    },
+    {
+        "key": "cosmic_wind_east",
+        "name": "COSMIC TAILWIND >>>",
+        "desc": "Strong East Wind Boosts Long Shots!",
+        "color": (92, 232, 255),
+        "wind_accel": 130.0,
+        "gravity_mult": 1.0,
+    },
+    {
+        "key": "cosmic_wind_west",
+        "name": "HEADWIND STORM <<<",
+        "desc": "Fierce Headwind — Aim High & Lead!",
+        "color": (122, 198, 255),
+        "wind_accel": -125.0,
+        "gravity_mult": 1.0,
+    },
+    {
+        "key": "low_gravity",
+        "name": "LOW-G NEBULA (0.78x)",
+        "desc": "Soaring Arcs & Floating Collapses!",
+        "color": (198, 128, 255),
+        "wind_accel": 0.0,
+        "gravity_mult": 0.78,
+    },
+    {
+        "key": "heavy_crush",
+        "name": "CRUSHING GRAVITY (1.22x)",
+        "desc": "Heavy Roofs Flatten Enemies Below!",
+        "color": (255, 96, 118),
+        "wind_accel": 0.0,
+        "gravity_mult": 1.22,
+    },
+    {
+        "key": "shield_pylons",
+        "name": "CURSED SHIELD PYLONS",
+        "desc": "Smash Glowing Crystal Blocks to Drop Pig Shields!",
+        "color": (108, 248, 238),
+        "wind_accel": 0.0,
+        "gravity_mult": 1.0,
+    },
+    {
+        "key": "warlord_bounty",
+        "name": "WARLORD BOUNTY (+35%)",
+        "desc": "High-Stakes Raid: +35% Bonus Score & Gold!",
+        "color": GOLD,
+        "wind_accel": 0.0,
+        "gravity_mult": 1.0,
+    },
+]
+
+
+def get_modifier_for_level(level_num: int, is_endless: bool = False) -> dict | None:
+    """Assign an exciting deterministic Battlefield Challenge Modifier on Levels/Waves >= 2."""
+    lv = int(level_num)
+    if lv < 2:
+        return None
+    idx = (lv * 3 + (2 if is_endless else 0)) % len(BATTLEFIELD_MODIFIERS)
+    return BATTLEFIELD_MODIFIERS[idx]
+
+
 @dataclass
 class Level:
     """Data container & spawner for 500 Campaign levels and Unlimited Endless waves."""
@@ -212,6 +283,23 @@ class Level:
     banners: list[BannerSpec] = field(default_factory=list)
     chests: list[ChestSpec] = field(default_factory=list)
     star_thresholds: tuple[int, int, int] = (25000, 38000, 50000)
+    modifier_key: str = ""
+    modifier_name: str = ""
+    modifier_desc: str = ""
+    modifier_color: tuple[int, int, int] = GOLD
+    wind_accel: float = 0.0
+    gravity_mult: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not self.modifier_key and self.number >= 2:
+            mod = get_modifier_for_level(self.number, is_endless=self.is_endless)
+            if mod is not None:
+                self.modifier_key = str(mod["key"])
+                self.modifier_name = str(mod["name"])
+                self.modifier_desc = str(mod["desc"])
+                self.modifier_color = tuple(mod["color"])
+                self.wind_accel = float(mod["wind_accel"])
+                self.gravity_mult = float(mod["gravity_mult"])
 
     def spawn(self, space: pymunk.Space) -> tuple[list[Block], list[Pig]]:
         spawned_blocks = [
@@ -228,6 +316,15 @@ class Level:
             )
             for b in self.blocks
         ]
+        # Designate 1-2 glowing Cursed Shield Pylon blocks when the Shield Pylons modifier is active!
+        if self.modifier_key == "shield_pylons" and spawned_blocks:
+            cands = [blk for blk in spawned_blocks if blk.material != "tnt" and blk.width >= 24.0]
+            if cands:
+                cands.sort(key=lambda blk: float(blk.body.position.y))
+                n_pyl = 2 if len(cands) >= 14 else 1
+                step = max(1, len(cands) // (n_pyl + 1))
+                for pi in range(n_pyl):
+                    cands[min(len(cands) - 1, (pi + 1) * step)].is_shield_pylon = True
         spawned_pigs = [
             Pig(
                 space,
@@ -316,7 +413,7 @@ class _CastleBuilder:
         """Place Mini-Boss cleanly on SOLID GROUND strictly OUTSIDE all castle frames (NEVER atop or inside walls!)
         so its heavy body NEVER crushes or destroys any castle frame — plus place its guarded Gold+Emerald Boss Chest!"""
         m_hp = get_miniboss_hp(level_num)
-        b_did = (max(0, level_num // 10)) % 10
+        b_did = (max(0, level_num // 10) * 2 + 1) % len(BOSS_DESIGNS)
         mr = float(PIG_TYPES["miniboss"]["radius"])
         cy_g = float(GROUND_Y) - mr
 
@@ -648,6 +745,34 @@ def _pick_campaign_squad(level_num: int, is_boss: bool = False, is_miniboss: boo
     return out or build_random_squad_for_budget(SQUAD_MAX_POINTS, std_order, rng=rng)
 
 
+def compute_balanced_star_thresholds(
+    pigs: list[PigSpec],
+    blocks: list[BlockSpec],
+    squad_size: int,
+    level_num: int = 1,
+) -> tuple[int, int, int]:
+    """Compute realistic, mathematically achievable 1/2/3-star thresholds from ACTUAL map pigs, blocks & squad!
+    Works identically across Campaign Levels 1–500, Mini-Bosses, Colossal Bosses, and Unlimited Endless Waves!"""
+    stage = max(1, int(level_num) // 10)
+    pig_pts = 0
+    for p in pigs:
+        base_sc = int(PIG_TYPES.get(p.tier, PIG_TYPES["minion"])["score"])
+        pig_pts += base_sc * stage if p.tier == "boss" else base_sc
+    block_pts = sum(int(MATERIALS.get(blk.material, MATERIALS["wood"])["score"]) for blk in blocks)
+    unused_potential = min(3, max(1, int(squad_size) - 1)) * UNUSED_BIRD_BONUS
+
+    def _r500(val: float) -> int:
+        return max(5000, int(round(val / 500.0)) * 500)
+
+    # 1 Star: Clearing all pigs ALWAYS earns >= 1 Star (never 0 stars on Victory!)
+    s1 = _r500(pig_pts * 0.85)
+    # 2 Stars: Clearing all pigs + ~30% block destruction + modest bird efficiency
+    s2 = max(s1 + 5000, _r500(pig_pts + block_pts * 0.30 + UNUSED_BIRD_BONUS * 0.60))
+    # 3 Stars: Strong destruction (~58% blocks) + crisp bird efficiency / combos (100% achievable on every map!)
+    s3 = max(s2 + 8000, _r500(pig_pts + block_pts * 0.58 + unused_potential * 0.78))
+    return (s1, s2, s3)
+
+
 def _build_boss_arena_level(
     level_num: int,
     is_endless: bool = False,
@@ -658,7 +783,7 @@ def _build_boss_arena_level(
     Colossal Boss + Escort Enemy Army (Helmet, Knight, King & Emperor guards — NOT boss only!) + Royal Boss Vault Chest!"""
     w = max(10, int(level_num))
     stage = max(1, w // 10)
-    boss_did = (stage - 1) % len(BOSS_DESIGNS)
+    boss_did = ((stage - 1) * 2) % len(BOSS_DESIGNS)
     bcfg = get_boss_design(boss_did)
     boss_hp = get_boss_hp(w)
     dur_ref = get_wall_durability_scale(w, is_endless=is_endless)
@@ -752,11 +877,7 @@ def _build_boss_arena_level(
         pigs=b.pigs,
         banners=b.banners,
         chests=b.chests,
-        star_thresholds=(
-            boss_score_base + 15000,
-            boss_score_base + 38000,
-            boss_score_base + 65000,
-        ),
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, b.blocks, len(squad), level_num=w),
     )
 
 
@@ -789,7 +910,8 @@ def _build_level_1() -> Level:
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(1), boss_damage_scale=1.0,
         birds=["gojo", "aether", "silver"],
-        blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(32000, 48000, 64000),
+        blocks=b.blocks, pigs=b.pigs, banners=b.banners,
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, b.blocks, 3, level_num=1),
     )
 
 
@@ -829,7 +951,8 @@ def _build_level_2() -> Level:
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(2), boss_damage_scale=1.0,
         birds=["seraph", "frost", "pink", "saffron"],
-        blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(38000, 56000, 74000),
+        blocks=b.blocks, pigs=b.pigs, banners=b.banners,
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, b.blocks, 4, level_num=2),
     )
 
 
@@ -870,7 +993,8 @@ def _build_level_3() -> Level:
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(3), boss_damage_scale=1.0,
         birds=["hades", "silver", "amber", "coral"],
-        blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(46000, 68000, 90000),
+        blocks=b.blocks, pigs=b.pigs, banners=b.banners,
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, b.blocks, 4, level_num=3),
     )
 
 
@@ -913,7 +1037,8 @@ def _build_level_4() -> Level:
         durability_scale=dur, wall_design_id=wd_id, wall_design_name=str(wd["name"]),
         pig_hp_scale=get_pig_hp_scale(4), boss_damage_scale=1.0,
         birds=["solaris", "sapphire", "cyan"],
-        blocks=b.blocks, pigs=b.pigs, banners=b.banners, star_thresholds=(56000, 82000, 108000),
+        blocks=b.blocks, pigs=b.pigs, banners=b.banners,
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, b.blocks, 3, level_num=4),
     )
 
 
@@ -1382,11 +1507,7 @@ def _build_fortress_level(
         pigs=b.pigs,
         banners=b.banners,
         chests=b.chests,
-        star_thresholds=(
-            35000 + wave * 4200 + (20000 if is_miniboss_round else 0),
-            60000 + wave * 6400 + (32000 if is_miniboss_round else 0),
-            90000 + wave * 8800 + (48000 if is_miniboss_round else 0),
-        ),
+        star_thresholds=compute_balanced_star_thresholds(b.pigs, b.blocks, len(squad), level_num=wave),
     )
 
 

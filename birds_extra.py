@@ -81,10 +81,20 @@ def build_extra_bird_classes(base_bird_cls: type) -> dict[str, type]:
             super().draw(surface, cam_x)
             if self.wave_active:
                 wx = int(self.wave_x - cam_x)
-                wave_s = pygame.Surface((130, 170), pygame.SRCALPHA)
-                pygame.draw.ellipse(wave_s, (42, 168, 248, 155), (0, 20, 120, 155))
-                pygame.draw.ellipse(wave_s, (186, 242, 255, 210), (38, 12, 72, 46))
-                surface.blit(wave_s, (wx - 60, int(GROUND_Y - 165)))
+                # Multi-crest curling foaming Tsunami Wave with crashing spray!
+                wave_s = pygame.Surface((190, 210), pygame.SRCALPHA)
+                crest_pts = [
+                    (12, 205), (24, 118), (58, 42), (118, 12), (168, 34),
+                    (144, 62), (176, 86), (138, 118), (182, 165), (168, 205),
+                ]
+                pygame.draw.polygon(wave_s, (18, 108, 218, 178), crest_pts)
+                pygame.draw.polygon(wave_s, (62, 194, 255, 192), [(32, 205), (46, 126), (78, 56), (128, 24), (162, 42), (134, 88), (160, 205)])
+                pygame.draw.polygon(wave_s, (224, 252, 255, 232), [(92, 28), (124, 12), (168, 34), (144, 56), (116, 40)])
+                for fi in range(6):
+                    fx = 128 + int(math.sin(self.wave_timer * 14.0 + fi * 1.4) * 26)
+                    fy = 30 + fi * 24
+                    pygame.draw.circle(wave_s, (238, 255, 255, 224), (fx, fy), 5 + (fi % 3) * 2)
+                surface.blit(wave_s, (wx - 90, int(GROUND_Y - 204)))
 
     # 20. Amber (Cluster)
     class AmberBird(base_bird_cls):
@@ -217,15 +227,17 @@ def build_extra_bird_classes(base_bird_cls: type) -> dict[str, type]:
             if not self.reborn:
                 self.reborn = True
                 self.has_collided = False
-                game.trigger_explosion(px, py, radius=185.0, force=1550.0, damage=185.0, shake=15.0, label="REBIRTH!")
+                game.trigger_explosion(px, py, radius=210.0, force=1750.0, damage=225.0, shake=16.0, label="PHOENIX REBIRTH!")
+                self._apply_tier_cosmic_overpower(game)
                 if self.body is not None:
                     self.body.velocity = (480.0, -560.0)
                 return True
             self.ability_used = True
             if self.body is not None:
-                self.body.velocity = (1280.0, 280.0)
-            game.particles.spawn_ring(px, py, 95.0, (255, 162, 42), duration=0.25, width=7, fill_alpha=70)
-            game.particles.spawn_text(px, py - 34, "FLAME DASH!", GOLD, size=23)
+                self.body.velocity = (1380.0, 260.0)
+            game.particles.spawn_ring(px, py, 130.0, (255, 162, 42), duration=0.30, width=8, fill_alpha=78)
+            game.particles.spawn_slash_arc(px, py, radius=130.0, angle=0.2, color=(255, 112, 32), duration=0.34)
+            game.particles.spawn_text(px, py - 34, "SOLAR PHOENIX DASH!", GOLD, size=24)
             return True
 
         def _do_ability(self, game: Game) -> None:
@@ -412,11 +424,19 @@ def build_extra_bird_classes(base_bird_cls: type) -> dict[str, type]:
             super().draw(surface, cam_x)
             if self.cyclone_active:
                 tx = int(self.cyclone_x - cam_x)
-                for i in range(8):
-                    w = 24 + i * 16
-                    y = int(GROUND_Y - 22 - i * 42)
-                    wob = int(math.sin(self.cyclone_timer * 20.0 + i) * 10)
-                    pygame.draw.ellipse(surface, (186, 252, 248), (tx - w // 2 + wob, y, w, 16), 3)
+                # Animated translucent multi-ring cyclone vortex cone with spinning wind bands!
+                tw_s = pygame.Surface((220, 390), pygame.SRCALPHA)
+                cx_t = 110
+                cone_pts = [(cx_t - 96, 18), (cx_t + 96, 18), (cx_t + 18, 376), (cx_t - 18, 376)]
+                pygame.draw.polygon(tw_s, (48, 212, 204, 62), cone_pts)
+                pygame.draw.polygon(tw_s, (168, 252, 248, 86), [(cx_t - 58, 18), (cx_t + 58, 18), (cx_t + 10, 376), (cx_t - 10, 376)])
+                for i in range(10):
+                    w = 26 + i * 18
+                    y = 368 - i * 37
+                    wob = int(math.sin(self.cyclone_timer * 22.0 + i * 0.9) * 14)
+                    pygame.draw.ellipse(tw_s, (186, 255, 250, 205), (cx_t - w // 2 + wob, y, w, 18), 3)
+                    pygame.draw.ellipse(tw_s, (255, 255, 255, 165), (cx_t - w // 3 + wob, y + 3, max(8, int(w * 0.66)), 10), 1)
+                surface.blit(tw_s, (tx - cx_t, int(GROUND_Y - 380)))
 
     # 29. Maroon (Ram)
     class MaroonBird(base_bird_cls):

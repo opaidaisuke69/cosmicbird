@@ -421,6 +421,11 @@ class ParticleSystem:
         self.texts: list[FloatingText] = []
         self.beams: list[dict] = []
         self.bolts: list[dict] = []
+        self.pillars: list[dict] = []
+        self.slashes: list[dict] = []
+        self.vortexes: list[dict] = []
+        self.flashes: list[dict] = []
+        self._flash_surf: pygame.Surface | None = None
         self.shake_intensity: float = 0.0
         self.shake_offset: tuple[int, int] = (0, 0)
 
@@ -431,8 +436,103 @@ class ParticleSystem:
         self.texts.clear()
         self.beams.clear()
         self.bolts.clear()
+        self.pillars.clear()
+        self.slashes.clear()
+        self.vortexes.clear()
+        self.flashes.clear()
         self.shake_intensity = 0.0
         self.shake_offset = (0, 0)
+
+    def spawn_sky_pillar(
+        self,
+        x: float,
+        color: tuple[int, int, int] = GOLD,
+        width: int = 58,
+        duration: float = 0.56,
+        top_y: float = 0.0,
+    ) -> None:
+        """Spawn a towering animated sky-to-ground Cosmic Energy Pillar with shockwave base!"""
+        self.pillars.append(
+            {"x": float(x), "color": color, "width": int(width), "top_y": float(top_y), "elapsed": 0.0, "duration": float(duration)}
+        )
+        self.spawn_ring(x, GROUND_Y - 12.0, width * 2.2, color, duration=min(0.45, duration), width=8, fill_alpha=72)
+
+    def spawn_slash_arc(
+        self,
+        x: float,
+        y: float,
+        radius: float = 115.0,
+        angle: float = 0.0,
+        color: tuple[int, int, int] = GOLD,
+        duration: float = 0.34,
+    ) -> None:
+        """Spawn a razor curved anime energy crescent slash!"""
+        self.slashes.append(
+            {"x": float(x), "y": float(y), "radius": float(radius), "angle": float(angle), "color": color, "elapsed": 0.0, "duration": float(duration)}
+        )
+
+    def spawn_vortex(
+        self,
+        x: float,
+        y: float,
+        radius: float = 190.0,
+        color: tuple[int, int, int] = (182, 86, 255),
+        duration: float = 0.58,
+    ) -> None:
+        """Spawn a swirling concentric Cosmic Vortex / Singularity animation!"""
+        self.vortexes.append(
+            {"x": float(x), "y": float(y), "radius": float(radius), "color": color, "elapsed": 0.0, "duration": float(duration)}
+        )
+
+    def spawn_screen_flash(
+        self,
+        color: tuple[int, int, int] = WHITE,
+        alpha: int = 85,
+        duration: float = 0.24,
+    ) -> None:
+        """Spawn a brief high-impact screen flash for Exotic & Legendary Cosmic Ultimates."""
+        self.flashes.append({"color": color, "alpha": int(alpha), "elapsed": 0.0, "duration": float(duration)})
+
+    def spawn_cosmic_tier_burst(
+        self,
+        x: float,
+        y: float,
+        color: tuple[int, int, int],
+        tier: str,
+    ) -> None:
+        """Spawn crisp tier-scaled animated skill activation bursts for Cosmic Birds (60FPS mobile safe!)."""
+        cnt_map = {"Common": 10, "Rare": 14, "Epic": 18, "Exotic": 24, "Legendary": 30}
+        rad_map = {"Common": 115.0, "Rare": 165.0, "Epic": 225.0, "Exotic": 295.0, "Legendary": 370.0}
+        cnt = cnt_map.get(tier, 12)
+        if IS_ANDROID:
+            cnt = max(8, int(cnt * 0.72))
+        rad = rad_map.get(tier, 140.0)
+        self.spawn_ring(x, y, rad, color, duration=0.38, width=8, fill_alpha=68)
+        self.spawn_ring(x, y, rad * 0.62, WHITE, duration=0.26, width=4, fill_alpha=88)
+        for _ in range(cnt):
+            ang = random.uniform(0.0, math.tau)
+            spd = random.uniform(140.0, 480.0 if tier in ("Exotic", "Legendary") else 340.0)
+            self.particles.append(
+                Particle(
+                    x + random.uniform(-10.0, 10.0),
+                    y + random.uniform(-10.0, 10.0),
+                    math.cos(ang) * spd,
+                    math.sin(ang) * spd - random.uniform(10.0, 75.0),
+                    size=random.uniform(3.6, 8.2 if tier in ("Exotic", "Legendary") else 6.2),
+                    color=random.choice([color, WHITE, GOLD if tier == "Legendary" else color]),
+                    life=random.uniform(0.28, 0.62),
+                    gravity=-30.0 if tier in ("Exotic", "Legendary") else 120.0,
+                    drag=0.91,
+                    shape=random.choice(["star", "shard", "circle"]),
+                    spin=random.uniform(-16.0, 16.0),
+                )
+            )
+        if tier == "Exotic":
+            self.spawn_vortex(x, y, radius=rad * 0.78, color=color, duration=0.52)
+            self.spawn_screen_flash(color, alpha=64, duration=0.20)
+        elif tier == "Legendary":
+            self.spawn_vortex(x, y, radius=rad * 0.90, color=GOLD, duration=0.65)
+            self.spawn_screen_flash(GOLD, alpha=92, duration=0.26)
 
     def spawn_beam(
         self,
@@ -1340,6 +1440,18 @@ class ParticleSystem:
         for l in self.bolts:
             l["elapsed"] += dt
         self.bolts = [l for l in self.bolts if l["elapsed"] < l["duration"]]
+        for pl in self.pillars:
+            pl["elapsed"] += dt
+        self.pillars = [pl for pl in self.pillars if pl["elapsed"] < pl["duration"]]
+        for sl in self.slashes:
+            sl["elapsed"] += dt
+        self.slashes = [sl for sl in self.slashes if sl["elapsed"] < sl["duration"]]
+        for vx in self.vortexes:
+            vx["elapsed"] += dt
+        self.vortexes = [vx for vx in self.vortexes if vx["elapsed"] < vx["duration"]]
+        for fl in self.flashes:
+            fl["elapsed"] += dt
+        self.flashes = [fl for fl in self.flashes if fl["elapsed"] < fl["duration"]]
         if self.shake_intensity > 0.25:
             self.shake_offset = (
                 int(random.uniform(-self.shake_intensity, self.shake_intensity)),
@@ -1351,24 +1463,119 @@ class ParticleSystem:
             self.shake_offset = (0, 0)
 
     def draw(self, surface: pygame.Surface, cam_x: float) -> None:
+        sw, sh = surface.get_size()
+        # 1. Brief dramatic cosmic screen flashes (reusable single RGB surface — zero per-frame alloc!)
+        for fl in self.flashes:
+            t = 1.0 - min(1.0, fl["elapsed"] / max(0.01, fl["duration"]))
+            a = int(fl["alpha"] * t)
+            if a > 3:
+                if self._flash_surf is None or self._flash_surf.get_size() != (sw, sh):
+                    s = pygame.Surface((sw, sh))
+                    if pygame.display.get_surface() is not None:
+                        try:
+                            s = s.convert()
+                        except pygame.error:
+                            pass
+                    self._flash_surf = s
+                self._flash_surf.fill(fl["color"])
+                self._flash_surf.set_alpha(a)
+                surface.blit(self._flash_surf, (0, 0))
+
+        # 2. Towering Cosmic Sky Pillars (Seraph, Zeus, Caldera, Epic/Exotic/Legendary Ultimates!)
+        for pl in self.pillars:
+            sx = int(pl["x"] - cam_x)
+            if sx < -140 or sx > sw + 140:
+                continue
+            p = min(1.0, pl["elapsed"] / max(0.01, pl["duration"]))
+            env = min(1.0, p / 0.16) * (1.0 - max(0.0, (p - 0.35) / 0.65))
+            if env <= 0.02:
+                continue
+            w_out = max(6, int(pl["width"] * (1.18 - 0.35 * p) * env))
+            w_mid = max(3, int(w_out * 0.58))
+            w_in = max(2, int(w_out * 0.26))
+            col = pl["color"]
+            y_top = int(pl["top_y"])
+            y_bot = int(GROUND_Y)
+            # Outer tinted energy halo + mid beam + white-hot core + rising energy bands!
+            dim_c = (int(col[0] * 0.55), int(col[1] * 0.55), int(col[2] * 0.55))
+            pygame.draw.rect(surface, dim_c, (sx - w_out // 2, y_top, w_out, max(1, y_bot - y_top)))
+            pygame.draw.rect(surface, col, (sx - w_mid // 2, y_top, w_mid, max(1, y_bot - y_top)))
+            pygame.draw.rect(surface, WHITE, (sx - w_in // 2, y_top, w_in, max(1, y_bot - y_top)))
+            # Impact base ground flare
+            br = max(8, int(w_out * 1.15))
+            pygame.draw.ellipse(surface, col, (sx - br, y_bot - 16, br * 2, 28), 3)
+            pygame.draw.ellipse(surface, WHITE, (sx - br // 2, y_bot - 10, br, 16))
+
+        # 3. Swirling Cosmic Vortexes / Singularities!
+        for vx in self.vortexes:
+            sx, sy = int(vx["x"] - cam_x), int(vx["y"])
+            if sx < -260 or sx > sw + 260:
+                continue
+            p = min(1.0, vx["elapsed"] / max(0.01, vx["duration"]))
+            t = 1.0 - p
+            rad = max(12, int(vx["radius"] * (0.35 + 0.72 * p)))
+            col = vx["color"]
+            for ri in range(3):
+                rr = max(8, int(rad * (1.0 - ri * 0.26)))
+                a0 = vx["elapsed"] * (6.5 + ri * 2.5) + ri * 1.4
+                pygame.draw.arc(surface, col if ri != 1 else WHITE, (sx - rr, sy - rr, rr * 2, rr * 2), a0, a0 + 2.3, max(2, int((5 - ri) * t)))
+                pygame.draw.arc(surface, col, (sx - rr, sy - rr, rr * 2, rr * 2), a0 + math.pi, a0 + math.pi + 2.0, max(1, int((4 - ri) * t)))
+
         for ring in self.rings:
             ring.draw(surface, cam_x)
-        # Solar laser beams
+
+        # 4. Multi-Layer Anime Energy Beams with Muzzle & Impact Star-Flares!
         for b in self.beams:
             t = 1.0 - min(1.0, b["elapsed"] / max(0.01, b["duration"]))
             sx, sy = int(b["start"][0] - cam_x), int(b["start"][1])
             ex, ey = int(b["end"][0] - cam_x), int(b["end"][1])
-            w_outer = max(2, int(b["width"] * t * 1.45))
+            col = b["color"]
+            w_halo = max(4, int(b["width"] * t * 2.1))
+            w_outer = max(2, int(b["width"] * t * 1.35))
             w_inner = max(1, int(b["width"] * t * 0.55))
-            pygame.draw.line(surface, b["color"], (sx, sy), (ex, ey), w_outer)
+            dim_c = (int(col[0] * 0.45), int(col[1] * 0.45), int(col[2] * 0.45))
+            pygame.draw.line(surface, dim_c, (sx, sy), (ex, ey), w_halo)
+            pygame.draw.line(surface, col, (sx, sy), (ex, ey), w_outer)
             pygame.draw.line(surface, WHITE, (sx, sy), (ex, ey), w_inner)
-        # Chain lightning bolts
+            # Muzzle & impact 4-point star flares
+            fr = max(5, int(b["width"] * t * 1.45))
+            for fx, fy in ((sx, sy), (ex, ey)):
+                if -60 <= fx <= sw + 60:
+                    pygame.draw.circle(surface, col, (fx, fy), fr)
+                    pygame.draw.circle(surface, WHITE, (fx, fy), max(2, fr // 2))
+                    pygame.draw.line(surface, WHITE, (fx - fr * 2, fy), (fx + fr * 2, fy), max(1, int(2 * t)))
+                    pygame.draw.line(surface, WHITE, (fx, fy - fr * 2), (fx, fy + fr * 2), max(1, int(2 * t)))
+
+        # 5. Live Jittering Chain Lightning Bolts with Glowing Plasma Nodes!
         for l in self.bolts:
             t = 1.0 - min(1.0, l["elapsed"] / max(0.01, l["duration"]))
-            pts = [(int(px - cam_x), int(py)) for px, py in l["pts"]]
-            if len(pts) >= 2:
-                pygame.draw.lines(surface, l["color"], False, pts, max(2, int(6 * t)))
-                pygame.draw.lines(surface, WHITE, False, pts, max(1, int(2 * t)))
+            raw_pts = l["pts"]
+            n_pt = len(raw_pts)
+            pts = []
+            for idx_p, (px, py) in enumerate(raw_pts):
+                jx = random.uniform(-4.5, 4.5) * t if 0 < idx_p < n_pt - 1 else 0.0
+                jy = random.uniform(-4.5, 4.5) * t if 0 < idx_p < n_pt - 1 else 0.0
+                pts.append((int(px - cam_x + jx), int(py + jy)))
+            if n_pt >= 2:
+                pygame.draw.lines(surface, l["color"], False, pts, max(3, int(8 * t)))
+                pygame.draw.lines(surface, WHITE, False, pts, max(1, int(3 * t)))
+                pygame.draw.circle(surface, l["color"], pts[-1], max(3, int(9 * t)))
+                pygame.draw.circle(surface, WHITE, pts[-1], max(2, int(4 * t)))
+
+        # 6. Razor Anime Crescent Energy Slashes!
+        for sl in self.slashes:
+            sx, sy = int(sl["x"] - cam_x), int(sl["y"])
+            if sx < -260 or sx > sw + 260:
+                continue
+            p = min(1.0, sl["elapsed"] / max(0.01, sl["duration"]))
+            t = 1.0 - p
+            rad = max(14, int(sl["radius"] * (0.65 + 0.55 * p)))
+            a_mid = sl["angle"]
+            a0, a1 = a_mid - 1.15, a_mid + 1.15
+            rect = (sx - rad, sy - rad, rad * 2, rad * 2)
+            pygame.draw.arc(surface, sl["color"], rect, a0, a1, max(3, int(12 * t)))
+            pygame.draw.arc(surface, WHITE, rect, a0 + 0.15, a1 - 0.15, max(1, int(4 * t)))
+
         for d in self.debris:
             d.draw(surface, cam_x)
         for p in self.particles:

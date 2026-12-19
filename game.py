@@ -157,6 +157,11 @@ class Game:
         self.level_emeralds_earned: int = 0
         self.level_chest_opened: bool = False
         self.chests: list[BossChest] = []
+        # Dynamic Challenge Mechanics: Destruction Combo Multiplier & Micro Hit-Stop
+        self.combo_count: int = 0
+        self.combo_timer: float = 0.0
+        self.combo_mult: float = 1.0
+        self.hitstop_timer: float = 0.0
 
         # Unified Campaign & Endless Squad Builder (Point Budget + NO DUPLICATES!)
         self.selector_mode: str = "endless"  # "campaign" or "endless"
@@ -386,12 +391,22 @@ class Game:
         self.active_level = lvl
         self.bird_damage_scale = self.get_bird_damage_scale(lvl)
         self._init_physics_space()
+        # Apply Dynamic Battlefield Gravity Modifier (e.g. Low-G Nebula 0.78x or Crushing Gravity 1.22x!)
+        self.space.gravity = (0.0, GRAVITY * float(getattr(lvl, "gravity_mult", 1.0)))
         self.particles.clear()
         self.background.set_theme(lvl.theme)
 
         self.blocks, self.pigs = lvl.spawn(self.space)
         for blk in self.blocks:
             blk.level_damage_boost = self.bird_damage_scale
+        # Activate Cursed Shield Pylons if present on this stage!
+        has_pylon = any(getattr(b, "is_shield_pylon", False) and b.alive for b in self.blocks)
+        for p in self.pigs:
+            p.shielded_by_pylon = has_pylon
+        self.combo_count = 0
+        self.combo_timer = 0.0
+        self.combo_mult = 1.0
+        self.hitstop_timer = 0.0
         self.dying_pigs.clear()
         self.time_vanishes.clear()
         self.void_vanishes.clear()
@@ -908,6 +923,30 @@ class Game:
                 if pig.take_damage(82.0):
                     self._destroy_pig(pig)
 
+    def _register_combo_hit(self, px: float, py: float, is_pig: bool = False) -> float:
+        """Advance live destruction combo streak, awarding escalating score multiplier & bonus Gold coins!"""
+        self.combo_count += (2 if is_pig else 1)
+        self.combo_timer = 2.45
+        c = self.combo_count
+        if c >= 18:
+            mult, tag, bonus_g = 2.00, "5x COSMIC GOD!", 45
+        elif c >= 12:
+            mult, tag, bonus_g = 1.65, "4x CATACLYSM!", 25
+        elif c >= 7:
+            mult, tag, bonus_g = 1.40, "3x RAMPAGE!", 12
+        elif c >= 3:
+            mult, tag, bonus_g = 1.20, "2x COMBO!", 5
+        else:
+            mult, tag, bonus_g = 1.0, "", 0
+        prev_mult = self.combo_mult
+        self.combo_mult = mult
+        if mult > prev_mult and tag:
+            self.gold += bonus_g
+            self.level_gold_earned += bonus_g
+            self.particles.spawn_ring(px, py, 95.0, GOLD, duration=0.30, width=5, fill_alpha=60)
+            self.particles.spawn_text(px, py - 42, f"{tag} +{bonus_g}G", GOLD, size=24, duration=1.25)
+        return mult
+
     def _destroy_block(self, block: Block) -> None:
         if not block.alive:
             return
@@ -916,25 +955,44 @@ class Game:
         ang = float(block.body.angle)
         bw, bh = block.width, block.height
         mat = block.material
-        score_val = block.score_value
+        was_pylon = bool(getattr(block, "is_shield_pylon", False))
+        mult = self._register_combo_hit(px, py, is_pig=False)
+        bounty = 1.35 if getattr(self.active_level, "modifier_key", "") == "warlord_bounty" else 1.0
+        score_val = int(round(block.score_value * mult * bounty))
         block.remove_from_space()
 
         self.score += score_val
         self.sounds.play_material_break(mat)
         self.particles.spawn_block_destroy(px, py, bw, bh, ang, mat, vx=vx, vy=vy)
-        self.particles.spawn_text(px, py - 12, f"+{score_val}", (255, 240, 178), size=18, duration=0.85)
+        self.particles.spawn_text(px, py - 12, f"+{score_val:,}", (255, 240, 178), size=18, duration=0.85)
+
+        if was_pylon:
+            rem_pylons = sum(1 for b in self.blocks if b.alive and getattr(b, "is_shield_pylon", False))
+            self.score += 5000
+            self.gold += 35
+            self.level_gold_earned += 35
+            self.particles.spawn_ring(px, py, 240.0, (108, 248, 242), duration=0.42, width=9, fill_alpha=78)
+            self.particles.add_shake(14.0)
+            if rem_pylons == 0:
+                for p in self.pigs:
+                    p.shielded_by_pylon = False
+                self.particles.spawn_screen_flash((108, 248, 242), alpha=72, duration=0.22)
+                self.particles.spawn_text(px, py - 40, "SHIELDS SHATTERED! +5,000", (132, 255, 248), size=26, duration=1.55)
+            else:
+                self.particles.spawn_text(px, py - 38, f"PYLON BROKEN! ({rem_pylons} LEFT)", (132, 255, 248), size=22, duration=1.25)
 
         if mat == "tnt" and not block.detonated:
             block.detonated = True
             cfg = MATERIALS["tnt"]
+            vol = getattr(self.active_level, "modifier_key", "") == "volatile_kegs"
             self.trigger_explosion(
                 px,
                 py,
-                radius=float(cfg["explosion_radius"]),
-                force=float(cfg["explosion_force"]),
-                damage=float(cfg["explosion_damage"]),
-                shake=20.0,
-                label="TNT BOOM!",
+                radius=float(cfg["explosion_radius"]) * (1.28 if vol else 1.0),
+                force=float(cfg["explosion_force"]) * (1.18 if vol else 1.0),
+                damage=float(cfg["explosion_damage"]) * (1.25 if vol else 1.0),
+                shake=22.0 if vol else 20.0,
+                label="VOLATILE BOOM!" if vol else "TNT BOOM!",
             )
 
     def _destroy_pig(self, pig: Pig) -> None:
@@ -943,29 +1001,46 @@ class Game:
         px, py = float(pig.body.position.x), float(pig.body.position.y)
         vx, vy = float(pig.body.velocity.x), float(pig.body.velocity.y)
         ang = float(pig.body.angle)
-        score_val = pig.score_value
+        mult = self._register_combo_hit(px, py, is_pig=True)
+        bounty = 1.35 if getattr(self.active_level, "modifier_key", "") == "warlord_bounty" else 1.0
+        score_val = int(round(pig.score_value * mult * bounty))
         rad = pig.radius
         tier = pig.tier
         b_did = getattr(pig, "boss_design_id", 0)
         is_boss = getattr(pig, "is_boss", False)
         is_miniboss = getattr(pig, "is_miniboss", False)
+        was_enraged = bool(getattr(pig, "enraged", False))
         b_name = getattr(pig, "display_name", "")
         pig.remove_from_space()
 
         self.score += score_val
+        if bounty > 1.0:
+            self.gold += 15
+            self.level_gold_earned += 15
         self.sounds.play("pig_hurt", volume=0.95 if (is_boss or is_miniboss) else 0.72, cooldown=0.06)
         self.dying_pigs.append(DyingPigEffect(px, py, rad, tier, score_val, angle=ang, vx=vx, vy=vy, boss_design_id=b_did))
         if is_boss:
+            self.hitstop_timer = 0.045
             self.sounds.play("explosion", volume=0.98, cooldown=0.0)
             self.particles.add_shake(28.0)
+            self.particles.spawn_screen_flash(GOLD, alpha=95, duration=0.28)
             self.particles.spawn_ring(px, py, 340.0, GOLD, duration=0.58, width=12, fill_alpha=95)
             self.particles.spawn_ring(px, py, 220.0, (255, 86, 62), duration=0.45, width=9, fill_alpha=105)
+            if was_enraged:
+                self.gold += 400
+                self.level_gold_earned += 400
+                self.particles.spawn_text(px, py - rad - 70, "ENRAGE SLAYER BONUS +400G!", (255, 112, 128), size=24, duration=1.75)
             self.particles.spawn_text(px, py - rad - 36, f"BOSS DEFEATED! {b_name.upper()}", GOLD, size=32, duration=1.85)
             self._unlock_boss_chests(colossal_only=True)
         elif is_miniboss:
+            self.hitstop_timer = 0.032
             self.particles.add_shake(16.0)
             self.particles.spawn_ring(px, py, 195.0, (255, 168, 52), duration=0.44, width=8, fill_alpha=85)
-            self.particles.spawn_text(px, py - rad - 28, f"MINI-BOSS DEFEATED!", (255, 214, 88), size=26, duration=1.5)
+            if was_enraged:
+                self.gold += 150
+                self.level_gold_earned += 150
+                self.particles.spawn_text(px, py - rad - 56, "ENRAGE SLAYER +150G!", (255, 112, 128), size=21, duration=1.5)
+            self.particles.spawn_text(px, py - rad - 28, "MINI-BOSS DEFEATED!", (255, 214, 88), size=26, duration=1.5)
             self._unlock_boss_chests(colossal_only=False)
 
     def _unlock_boss_chests(self, colossal_only: bool | None = None) -> tuple[int, int]:
@@ -1910,6 +1985,19 @@ class Game:
             return
 
         # --- PLAYING STATE ---
+        # Crisp arcade micro hit-stop on massive boss/pylon/combo kills!
+        if self.hitstop_timer > 0.0:
+            self.hitstop_timer = max(0.0, self.hitstop_timer - dt)
+            self.particles.update(dt * 0.35)
+            return
+
+        # Live Destruction Combo Streak decay
+        if self.combo_timer > 0.0:
+            self.combo_timer = max(0.0, self.combo_timer - dt)
+            if self.combo_timer <= 0.0:
+                self.combo_count = 0
+                self.combo_mult = 1.0
+
         if self.settle_grace_timer > 0.0:
             self.settle_grace_timer = max(0.0, self.settle_grace_timer - dt)
 
@@ -1936,9 +2024,12 @@ class Game:
                     still_waiting.append((t_rem, tnt_blk))
             self._delayed_tnt = still_waiting
 
+        wind_accel = float(getattr(self.active_level, "wind_accel", 0.0)) if self.active_level is not None else 0.0
         sub_dt = dt / PHYSICS_SUBSTEPS
         for _ in range(PHYSICS_SUBSTEPS):
             for bird in list(self.active_birds):
+                if wind_accel != 0.0 and bird.alive and bird.launched and not bird.has_collided:
+                    bird.body.apply_force_at_world_point((wind_accel * bird.body.mass, 0.0), bird.body.position)
                 bird.update(sub_dt, self)
             for blk in list(self.blocks):
                 if blk.alive and (blk.bubble_timer > 0.0 or blk.anti_grav_timer > 0.0 or blk.acid_timer > 0.0):
@@ -1992,6 +2083,26 @@ class Game:
         for pig in self.pigs:
             if pig.alive:
                 pig.update(dt, threat_pos=threat_pos)
+                # Boss / Mini-Boss Evil Enrage Phase 2 Shockwave Trigger (<50% HP)!
+                if getattr(pig, "_just_enraged", False):
+                    pig._just_enraged = False
+                    epx, epy = float(pig.body.position.x), float(pig.body.position.y)
+                    self.particles.spawn_ring(epx, epy, pig.radius * 3.8, (255, 36, 58), duration=0.55, width=7, fill_alpha=52)
+                    self.particles.spawn_ring(epx, epy, pig.radius * 2.4, (255, 192, 64), duration=0.40, width=4, fill_alpha=0)
+                    self.particles.spawn_screen_flash((255, 28, 48), alpha=85, duration=0.26)
+                    self.particles.spawn_text(epx, epy - pig.radius - 26, "EVIL ENRAGE! (+ARMOR)", (255, 76, 92), size=28, duration=1.65)
+                    self.particles.add_shake(20.0)
+                    self.hitstop_timer = max(self.hitstop_timer, 0.038)
+                    self.sounds.play("explosion", volume=0.95, cooldown=0.05)
+                    # Shockwave rattle on nearby debris blocks
+                    for blk in self.blocks:
+                        if blk.alive and blk.body.body_type == pymunk.Body.DYNAMIC:
+                            dx = float(blk.body.position.x) - epx
+                            dy = float(blk.body.position.y) - epy
+                            dist = math.hypot(dx, dy)
+                            if 1.0 < dist < 340.0:
+                                fall = 1.0 - dist / 340.0
+                                blk.body.apply_impulse_at_world_point(((dx / dist) * 240.0 * fall, (dy / dist - 0.35) * 240.0 * fall), blk.body.position)
                 ppos = pig.body.position
                 px, py = float(ppos.x), float(ppos.y)
                 if getattr(pig, "is_boss", False):
@@ -2461,6 +2572,18 @@ class Game:
 
         dark_moon_env = max((d.black_moon_theme_strength() for d in self.yami_dark_magics if d.alive), default=0.0)
         self.background.draw(canvas, self.cam_x, dark_moon_env=dark_moon_env, anim_time=self.anim_time)
+        # Live animated Cosmic Wind Streaks when a Windstorm Battlefield Modifier is active!
+        w_acc = float(getattr(self.active_level, "wind_accel", 0.0)) if self.active_level is not None else 0.0
+        if abs(w_acc) > 1.0:
+            w_dir = 1.0 if w_acc > 0.0 else -1.0
+            w_col = (146, 232, 255) if w_dir > 0 else (188, 162, 255)
+            w_spd = 420.0 * w_dir
+            for wi in range(11):
+                wx = int((wi * 147.0 + self.anim_time * w_spd + wi * 31.0) % (SCREEN_WIDTH + 220)) - 110
+                wy = 128 + (wi * 47) % (GROUND_Y - 170)
+                wlen = 64 + (wi % 3) * 28
+                pygame.draw.line(canvas, w_col, (wx, wy), (wx + int(wlen * w_dir), wy - 2), 2)
+                pygame.draw.line(canvas, (230, 248, 255), (wx + int(16 * w_dir), wy), (wx + int((wlen - 12) * w_dir), wy - 1), 1)
         for dom in self.gojo_domains:
             dom.draw_backdrop(canvas, self.cam_x, self.anim_time)
         for sdom in self.sukuna_domains:
@@ -2556,6 +2679,8 @@ class Game:
                 potions=self.potions,
                 active_potions=self.active_potions,
                 is_fullscreen=self.is_fullscreen,
+                combo_count=self.combo_count,
+                combo_mult=self.combo_mult,
             )
             if self.state == "playing":
                 if self.noelle_picker_open and self.turn_phase == "aiming" and self.slingshot.loaded_bird is not None and self.slingshot.loaded_bird.bird_key == "noelle":

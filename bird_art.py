@@ -60,22 +60,26 @@ def _draw_shaded_circle(
         img.blit(b_surf, (mid - r - 2, mid - r - 2))
     pygame.draw.ellipse(img, light, (mid - int(r * 0.60), mid - int(r * 0.79), int(r * 0.80), int(r * 0.34)))
     pygame.draw.ellipse(img, spec, (mid - int(r * 0.44), mid - int(r * 0.70), int(r * 0.38), int(r * 0.15)))
-    pygame.draw.circle(img, WHITE, (mid - int(r * 0.32), mid - int(r * 0.64)), max(1, r // 11))
+    pygame.draw.circle(img, WHITE, (mid - int(r * 0.32), mid - int(r * 0.64)), max(1, r // 10))
     pygame.draw.arc(img, light, (mid - r + 3, mid - r + 3, (r - 3) * 2, (r - 3) * 2), math.pi * 1.48, math.pi * 1.88, 2)
     pygame.draw.circle(img, outline, (mid, mid), r, 2)
-    # Animated teardrop wing along left flank
-    w = max(10, int(r * 0.72))
-    h = max(7, int(r * 0.44))
-    w_surf = pygame.Surface((w * 2 + 8, h * 2 + 8), pygame.SRCALPHA)
+    # Lush 3-plume articulated flapping wing along left flank!
+    w = max(12, int(r * 0.84))
+    h = max(8, int(r * 0.54))
+    w_surf = pygame.Surface((w * 2 + 12, h * 2 + 12), pygame.SRCALPHA)
     mx, my = w_surf.get_width() // 2, w_surf.get_height() // 2
-    wr = pygame.Rect(mx - w // 2, my - h // 2, w, h)
-    pygame.draw.ellipse(w_surf, shade_color(base, -46), wr)
-    pygame.draw.ellipse(w_surf, shade_color(base, 16), wr.inflate(-2, -3))
-    pygame.draw.ellipse(w_surf, shade_color(base, 54), (wr.x + 3, wr.y + 2, max(4, w // 2), max(2, h // 3)))
-    pygame.draw.ellipse(w_surf, outline, wr, 2)
+    for ox, oy, fw, fh, col_f in (
+        (-int(w * 0.14), int(h * 0.16), int(w * 0.78), int(h * 0.54), shade_color(base, -48)),
+        (-int(w * 0.06), 0, int(w * 0.94), int(h * 0.68), shade_color(base, 18)),
+        (int(w * 0.04), -int(h * 0.14), int(w * 0.84), int(h * 0.56), shade_color(base, 38)),
+    ):
+        fr = pygame.Rect(mx - fw // 2 + ox, my - fh // 2 + oy, fw, fh)
+        pygame.draw.ellipse(w_surf, col_f, fr)
+        pygame.draw.ellipse(w_surf, outline, fr, 2)
+    pygame.draw.ellipse(w_surf, shade_color(base, 64), (mx - int(w * 0.24), my - int(h * 0.34), max(5, int(w * 0.50)), max(3, int(h * 0.24))))
     rot_w = pygame.transform.rotate(w_surf, wing_flap) if abs(wing_flap) > 0.5 else w_surf
-    lift_y = -int(wing_flap * 0.14)
-    img.blit(rot_w, rot_w.get_rect(center=(mid - int(r * 0.58), mid + int(r * 0.22) + lift_y)))
+    lift_y = -int(wing_flap * 0.16)
+    img.blit(rot_w, rot_w.get_rect(center=(mid - int(r * 0.58), mid + int(r * 0.20) + lift_y)))
 
 
 def _draw_beak(
@@ -198,8 +202,13 @@ def draw_extra_bird(
         pygame.draw.polygon(img, (192, 202, 218), pts)
         pygame.draw.polygon(img, outline, pts, 2)
     else:
-        # Animated wagging tail plume
-        pygame.draw.polygon(img, shade_color(base, -54), [(mid - r + 2, mid - 2), (mid - r - 12, mid - 8 + tail_wag), (mid - r - 7, mid + 6 + tail_wag // 2)])
+        # Lively animated dual-plume cosmic tail feathers!
+        p_upper = [(mid - r + 2, mid - 2), (mid - r - 15, mid - 11 + tail_wag), (mid - r - 6, mid + 1 + tail_wag // 2)]
+        p_lower = [(mid - r + 2, mid + 2), (mid - r - 12, mid + 7 + tail_wag // 2), (mid - r - 5, mid + 9)]
+        pygame.draw.polygon(img, shade_color(base, -54), p_lower)
+        pygame.draw.polygon(img, outline, p_lower, 1)
+        pygame.draw.polygon(img, shade_color(base, -24), p_upper)
+        pygame.draw.polygon(img, outline, p_upper, 1)
 
     # --- 2. Main Body ---
     if acc == "ghost":
